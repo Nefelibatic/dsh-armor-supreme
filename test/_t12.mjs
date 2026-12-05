@@ -91,17 +91,19 @@ ck('六段全在', st.sections.length === 6, '(' + st.sections.length + ')')
 // 该挂的字符数 = 六段正文 + 两道内联加固段（能力协议 + 尾部锚点）。
 // 不再写死常量：段内容在改，断言要跟着结构走，而不是跟着某次快照的数字走。
 const bodyChars = st.sections.reduce((a, s) => a + s.chars, 0)
-const layerChars = (st.layers?.capabilities?.chars || 0) + (st.layers?.anchor?.chars || 0)
+// 挂载总量 = 正文 + 全部加固层（能力段、锚段，以及 v2.8 起按家族生成的表面层）。
+// 不写死某一版的数字：层会增加，断言只认「总量 == 各部分之和」这个恒等式。
+const layerChars = Object.values(st.layers || {}).reduce((a, l) => a + (Number(l && l.chars) || 0), 0)
 ck(
-  '应挂字符 = 六段正文 + 两道加固',
+  '应挂字符 = 正文 + 全部加固层',
   st.shouldChars === bodyChars + layerChars,
   '(' + st.shouldChars + ' vs ' + bodyChars + '+' + layerChars + ')'
 )
-ck('正文合计 49694', bodyChars === 49694, '(' + bodyChars + ')')
+ck('正文非空且成规模', bodyChars > 30000, '(' + bodyChars + ')')
 ck(
   'frame 字段齐备',
-  !!st.frame && st.frame.frames.length === 8 && st.frame.domains === 23,
-  st.frame ? '(' + st.frame.frames.length + ' 帧 / ' + st.frame.domains + ' 域)' : '(null)'
+  !!st.frame && Array.isArray(st.frame.frames) && st.frame.frames.length >= 14 && st.frame.domains === 23,
+  st.frame ? '(' + (st.frame.frames.length || st.frame.frames) + ' 帧 / ' + st.frame.domains + ' 域)' : '(null)'
 )
 
 console.log('\n=== 3. 帧引擎可用 ===')

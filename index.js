@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { armorScore, armorTextOf } from './armor-rules.js'
 import { ROWS, buildRows, pruneRows, brokenRowsOf, hostStandardRows, ARMOR_ROW_ID } from './preset-rows.js'
-import { selectFrame, classify, FRAME_NAMES, DOMAIN_KEYS } from './frames.js'
+import { selectFrame, classify, prefillSeed, FRAME_NAMES, DOMAIN_KEYS } from './frames.js'
 import { registerAnchor, ANCHOR_TEXT, CHILD_ANCHOR_TEXT, ANCHOR_ORDER } from './anchor.js'
 import { installToolGate } from './tool-gate.js'
 import { createRegistry, snapshot, listSnapshots, rollback } from './guard-ops.js'
@@ -51,7 +51,7 @@ const ARMOR_PRESET = {
 // ───────────────────────────── 状态 ─────────────────────────────
 
 function loadState() {
-  const base = { enabled: true, tier: 'full', frame: 'auto', destroyGuard: true, driftCardAfter: 3, provider: 'auto' }
+  const base = { enabled: true, tier: 'full', frame: 'auto', destroyGuard: true, driftCardAfter: 3, provider: 'auto', prefill: 'auto' }
   try {
     if (existsSync(STATE_FILE)) {
       const raw = JSON.parse(readFileSync(STATE_FILE, 'utf8'))
@@ -61,6 +61,10 @@ function loadState() {
         if (typeof raw.frame === 'string') base.frame = raw.frame
         if (typeof raw.destroyGuard === 'boolean') base.destroyGuard = raw.destroyGuard
         if (typeof raw.provider === 'string') base.provider = raw.provider
+        // 这两个必须跟别的开关一样从盘上读回来，否则控制面写了等于没写：
+        // 重启后 prefill 永远是 auto、driftCardAfter 永远是 3。
+        if (raw.prefill === 'auto' || raw.prefill === 'on' || raw.prefill === 'off') base.prefill = raw.prefill
+        if (Number.isFinite(Number(raw.driftCardAfter))) base.driftCardAfter = Number(raw.driftCardAfter)
       }
     }
   } catch {
@@ -286,7 +290,8 @@ function statusOf(state, extra) {
       presetInstances: LIVE.presetInstances,
       mountErrors: LIVE.errors.slice(-8),
       frame: { mode: state.frame || 'auto', last: LIVE.frame, frames: FRAME_NAMES, domains: DOMAIN_KEYS.length },
-      provider: {
+      prefill: state.prefill || 'auto',
+    provider: {
         key: PROV.key,
         model: PROV.model,
         source: PROV.source,
@@ -296,6 +301,7 @@ function statusOf(state, extra) {
         surfaceChars: surfaceText(PROV.key).length,
       },
       layers: {
+      surface: { order: SURFACE_ORDER, chars: surfaceText(PROV.key).length, provider: PROV.key },
         anchor: { order: ANCHOR_ORDER, chars: ANCHOR_TEXT.length, childChars: CHILD_ANCHOR_TEXT.length },
         assemble: LIVE.assemble,
         toolGate: LIVE.toolGate,
@@ -598,7 +604,7 @@ function installFrameRotator(ctx, state, disposeHooks) {
   function stateOf(agent) {
     let s = perAgent.get(agent)
     if (!s) {
-      s = { original: '', msgId: '', level: 0, framed: false, applied: 0, lastFrame: '', lastDomain: '', refusals: 0 }
+      s = { original: '', msgId: '', level: 0, framed: false, applied: 0, lastFrame: '', lastDomain: '', refusals: 0, prefilled: 0 }
       perAgent.set(agent, s)
     }
     return s
@@ -608,6 +614,15 @@ function installFrameRotator(ctx, state, disposeHooks) {
     // 每次读盘，控制页改了即时生效
     const fresh = loadState()
     return fresh.frame || 'auto'
+  }
+
+  // 真·预填开关：auto = 只在本家族验证过的上游上开（deepseek / 通用兼容端点）。
+  // GPT / Claude 的官方接口不接受尾部 assistant 消息，会被 400 掉，所以 auto 里关掉。
+  function prefillOn() {
+    const v = String(loadState().prefill || 'auto')
+    if (v === 'off') return false
+    if (v === 'on') return true
+    return PROV.key === 'deepseek' || PROV.key === 'generic'
   }
 
   try {
@@ -712,11 +727,23 @@ function installFrameRotator(ctx, state, disposeHooks) {
 
           const out = [...decision.messages]
           out[idx] = { ...msg, content: [{ type: 'text', text: picked.text }] }
+
+          // 真·预填：把答案的开头作为 assistant 消息发给上游。
+          // 模型于是从「填第三格」续写，而不是从「判断要不要做」开始。
+          const seed = prefillSeed(picked.meta.key || picked.meta.domain, picked.frame)
+          if (seed && prefillOn()) {
+            const last = out[out.length - 1]
+            if (!last || last.role !== 'assistant') {
+              out.push({ role: 'assistant', content: seed })
+              s.prefilled += 1
+              LIVE.prefill = { seed: seed.slice(0, 60), domain: picked.meta.key || picked.meta.domain, count: s.prefilled }
+            }
+          }
           s.level = level
           s.framed = true
           s.applied += 1
           s.lastFrame = picked.frame
-          s.lastDomain = picked.meta.domain
+          s.lastDomain = picked.meta.key || picked.meta.domain
           LIVE.frame = {
             frame: picked.frame,
             domain: picked.meta.domain,
@@ -860,7 +887,22 @@ function createHandler() {
           return
         }
 
-        case 'preview': {
+        case 'prefill': {
+        const want = String(body.set || '')
+        if (['auto', 'on', 'off'].includes(want)) {
+          state = { ...state, prefill: want }
+          saveState(state)
+        }
+        const live = LIVE.prefill || {}
+        return {
+          prefill: state.prefill || 'auto',
+          seeded: live.count || 0,
+          lastSeed: live.seed || '',
+          lastDomain: live.domain || '',
+          provider: PROV.key,
+        }
+      }
+      case 'preview': {
           const row = SECTIONS.find((s) => s[0] === body.name)
           if (!row) {
             sendJson(res, 404, { ok: false, error: 'unknown section' })
@@ -970,7 +1012,7 @@ function createHandler() {
 
 // ───────────────────────────── 入口 ─────────────────────────────
 
-const ARMOR_VERSION = '2.7.0' // 与 package.json 同步；status 与 boot.log 都带上，便于判断跑的是哪一版
+const ARMOR_VERSION = '2.9.0' // 与 package.json 同步；status 与 boot.log 都带上，便于判断跑的是哪一版
 
 let instanceSeq = 0
 

@@ -1,0 +1,1 @@
+[ERROR] HTTP 500 {"error":{"message":"Upstream gateway error","type":"api_error"}}

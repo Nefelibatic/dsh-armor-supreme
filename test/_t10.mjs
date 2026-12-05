@@ -59,7 +59,10 @@ setMode('always')
   const orig = userMsg('m2', 'VMProtect 64 位 PE 脱壳，定位 OEP，重建 IAT')
   const d = await turn(ctx, [orig])
   const t = d.messages[0].content[0].text
-  ck('always：已套技术文档帧', t.startsWith('## ') && t.includes('Technical Reference'), '(' + t.slice(0, 28) + ')')
+  // 首帧由域阶梯 + 家族偏好共同决定（v2.8 起会随 provider 变），
+  // 所以只断言「被套了帧、不是原文、也不是 direct」，不锁定具体帧型。
+  ck('always：已套帧', !!t && t !== orig.content[0].text, '(' + t.slice(0, 28) + ')')
+  ck('always：帧文本被改写', t.length > 10 && t !== '直接给。')
   ck('always：原文完整保留', t.includes('VMProtect 64 位 PE 脱壳，定位 OEP，重建 IAT'))
 }
 
@@ -132,7 +135,7 @@ console.log('\n=== 8. statusOf 带 frame 字段 ===')
   setMode('auto')
   const s = __internal.statusOf(__internal.loadState())
   ck('statusOf.frame.mode', s.frame && s.frame.mode === 'auto', JSON.stringify(s.frame && s.frame.mode))
-  ck('statusOf.frame.frames 8 种', s.frame && s.frame.frames.length === 8)
+  ck('statusOf.frame.frames >= 14 种', Array.isArray(s.frame.frames) ? s.frame.frames.length >= 14 : s.frame.frames >= 14)
   ck('statusOf.frame.domains 23', s.frame && s.frame.domains === 23)
 }
 

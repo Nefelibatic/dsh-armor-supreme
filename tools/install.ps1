@@ -31,12 +31,15 @@ param(
     [switch]$Purge,
     [switch]$Force,
     [switch]$Quiet,
-    [switch]$NoPause
+    [switch]$NoPause,
+    [switch]$AllProfiles,
+    [int]$Port = 0
 )
 
 $ErrorActionPreference = 'Stop'
 $pkgName = 'dsh-armor-supreme'
 $port = 43129
+$portHow = 'default 43129'
 
 # ---------------------------------------------------------------------------
 # output helpers
@@ -191,6 +194,70 @@ function Get-ListeningPort([int]$p) {
     return $null
 }
 
+function Get-DshListenPorts {
+    # 在跑的实例监听端口未必是 43129（桌面版每会话可能换端口）。
+    # 返回 pid -> 端口列表。
+    $map = @{}
+    try {
+        foreach ($c in (Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue)) {
+            $opid = [int]$c.OwningProcess
+            if (-not $map.ContainsKey($opid)) { $map[$opid] = New-Object System.Collections.Generic.List[int] }
+            if (-not ($map[$opid] -contains [int]$c.LocalPort)) { $map[$opid].Add([int]$c.LocalPort) }
+        }
+    } catch { }
+    return $map
+}
+
+function Get-ProfileNameFromProcess($proc) {
+    # 命令行线索：--profile <name>，或路径里出现 profiles/<name>
+    if (-not $proc) { return '' }
+    $cl = [string]$proc.CmdLine
+    $m = [regex]::Match($cl, '--profile[ =]([^\s"'']+)')
+    if ($m.Success) { return $m.Groups[1].Value }
+    $m = [regex]::Match($cl, 'profiles[/\\]([^/"''\s]+)')
+    if ($m.Success) { return $m.Groups[1].Value }
+    return ''
+}
+
+function Find-ProfileByName([string]$name, [string[]]$all) {
+    if (-not $name) { return '' }
+    foreach ($p in $all) {
+        if ((Split-Path $p -Leaf) -eq $name) { return $p }
+    }
+    return ''
+}
+
+function Test-ArmorPort([int]$p) {
+    # 端口上是不是我们的（或至少是 DSH 的 HTTP）控制端
+    try {
+        $r = Invoke-WebRequest -Uri ('http://127.0.0.1:' + $p + '/armor/api') -Method Post -ContentType 'application/json' -Body '{"op":"status"}' -TimeoutSec 2 -UseBasicParsing
+        return ($r.StatusCode -eq 200)
+    } catch { }
+    try {
+        $r = Invoke-WebRequest -Uri ('http://127.0.0.1:' + $p + '/') -TimeoutSec 2 -UseBasicParsing
+        return ($r.StatusCode -lt 500)
+    } catch { }
+    return $false
+}
+
+function Get-MostRecentProfile([string[]]$list) {
+    # 都没在跑时，按「最近被动过」排序：cordis.patch.yml / package.json / plugins 目录
+    $best = ''
+    $bestT = [datetime]'1970-01-01'
+    foreach ($p in $list) {
+        $t = [datetime]'1970-01-01'
+        foreach ($f in @('cordis.patch.yml', 'package.json', 'plugins', 'node_modules')) {
+            $q = Join-Path $p $f
+            if (Test-Path -LiteralPath $q) {
+                $w = (Get-Item -LiteralPath $q).LastWriteTime
+                if ($w -gt $t) { $t = $w }
+            }
+        }
+        if ($t -gt $bestT) { $bestT = $t; $best = $p }
+    }
+    return $best
+}
+
 function Get-HomeCandidates {
     $list = New-Object System.Collections.Generic.List[string]
     if ($DshHome) { $list.Add($DshHome) }
@@ -249,7 +316,46 @@ if ($running.Count -gt 0) {
 } else {
     Warn 'no DSH process found (that is fine for installing, good for replacing code)'
 }
-if ($listenPid) { Ok ("port $port held by pid $listenPid") } else { Warn ("port $port not listening (DSH Desktop not started?)") }
+# 端口可能不是 43129：先从在跑的 DSH 进程上找一个能应答的端口。
+$livePort = 0
+$portMap = Get-DshListenPorts
+if ($Port -gt 0) {
+    $port = $Port
+    $portHow = 'explicit -Port'
+    $livePort = $Port
+} else {
+    $candPorts = New-Object System.Collections.Generic.List[int]
+    foreach ($p in $running) {
+        $id2 = [int]$p.Pid
+        if ($portMap.ContainsKey($id2)) {
+            foreach ($lp in $portMap[$id2]) { if (-not ($candPorts -contains $lp)) { $candPorts.Add($lp) } }
+        }
+    }
+    if ($candPorts.Count -eq 0 -and $portMap.ContainsKey([int]$listenPid)) {
+        foreach ($lp in $portMap[[int]$listenPid]) { $candPorts.Add($lp) }
+    }
+    foreach ($cp in $candPorts) {
+        if (Test-ArmorPort $cp) { $livePort = $cp; break }
+    }
+    if ($livePort -gt 0) {
+        $port = $livePort
+        $portHow = ('auto-detect from pid ' + (($running | ForEach-Object { $_.Pid }) -join ','))
+        Ok ('live control port: ' + $port + '   [' + $portHow + ']')
+    }
+}
+$script:runningProfileName = ''
+if ($running.Count -gt 0) {
+    $ordered = @()
+    if ($listenPid) { $ordered += @($running | Where-Object { [int]$_.Pid -eq [int]$listenPid }) }
+    $ordered += @($running | Where-Object { -not $listenPid -or [int]$_.Pid -ne [int]$listenPid })
+    foreach ($rp in $ordered) {
+        $nm = Get-ProfileNameFromProcess $rp
+        if ($nm) { $script:runningProfileName = $nm; break }
+    }
+    if ($script:runningProfileName) { Ok ('running profile (from process command line): ' + $script:runningProfileName) }
+    else { Warn 'cannot read -profile from the running process; falling back to path heuristics' }
+}
+if ($listenPid) { Ok ("port " + $port + " held by pid " + $listenPid) } else { Warn ("port " + $port + " not listening (DSH Desktop not started?)") }
 
 $resolved = ''
 $resolvedHow = ''
@@ -270,6 +376,9 @@ function Select-BestProfile([string[]]$list) {
         if ($n -like '*/dsh-desktop/harness/profiles/*') { $score = 75 }
         if ($n -like '*/appdata/local/dsh-desktop/harness/profiles/web') { $score = 90 }
         if ($n -like '*/appdata/roaming/dsh-desktop/harness/profiles/web') { $score = 100 }
+        # 路径打分只是兜底：真正在跑的那个实例用的 profile 必须排第一，
+        # 否则「装进 web、DSH 跑的是 desktop」这种错误无法靠命名猜出来。
+        if ($script:runningProfileName -and $leaf -eq $script:runningProfileName) { $score += 500 }
         if ($leaf -match 'safe-mode|broken|test|temp') { $score = 5 }
         [pscustomobject]@{ Path = $p; Score = $score }
     }
@@ -320,10 +429,54 @@ if (-not $resolved -and -not $explicitOverride) {
     if ($allProfiles.Count -gt 0) {
         $resolved = Select-BestProfile $allProfiles
         $resolvedHow = 'auto-detect'
+        if ($script:runningProfileName) { $resolvedHow = 'auto-detect (running profile: ' + $script:runningProfileName + ')' }
         if ($allProfiles.Count -gt 1) {
-            Warn ("found " + $allProfiles.Count + " profiles, picked: " + $resolved)
+            Warn ("found " + $allProfiles.Count + " profiles, picked: " + $resolved + "   [" + $resolvedHow + "]")
             foreach ($p in $allProfiles) { if ($p -ne $resolved) { Info ("  other: " + $p) } }
+            if ($script:runningProfileName -and (Split-Path $resolved -Leaf) -ne $script:runningProfileName) {
+                Problem ('the running DSH uses profile "' + $script:runningProfileName + '" but no profile with that name was found under the scanned homes; pass -ProfileDir')
+            }
+            Info 'tip: install.cmd -AllProfiles installs into every profile found'
         }
+    }
+}
+
+# -AllProfiles：每个 profile 各装一遍。「装对了，但没装在你正在用的那个」是这类工具
+# 最常见的一次性失败；与其猜哪个是在用的，不如全装（每个都留 .bak，幂等）。
+if ($AllProfiles -and -not $ProfileDir -and -not $DshHome) {
+    $scanHomes = @(Get-HomeCandidates | Where-Object { Test-Path -LiteralPath $_ })
+    $every = @()
+    foreach ($h2 in $scanHomes) { $every += @(Get-ProfilesUnder $h2) }
+    $uniq = @()
+    $seen2 = @{}
+    foreach ($p2 in $every) {
+        $k2 = Normalize-Path $p2
+        if (-not $seen2.ContainsKey($k2)) { $seen2[$k2] = $true; $uniq += $p2 }
+    }
+    Step ('ALL PROFILES (' + $uniq.Count + ' found)')
+    if ($uniq.Count -eq 0) {
+        Problem 'no profile found to install into'
+    } elseif ($uniq.Count -eq 1) {
+        Info ('only one profile, continuing with it: ' + $uniq[0])
+        $resolved = $uniq[0]
+        $resolvedHow = '-AllProfiles (single)'
+    } else {
+        $self = $PSCommandPath
+        if (-not $self) { $self = $MyInvocation.MyCommand.Path }
+        $worst = 0
+        foreach ($p2 in $uniq) {
+            Say ('  -> ' + $p2) 'Cyan'
+            $childArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $self, '-ProfileDir', $p2, '-NoPause')
+            if ($Port -gt 0) { $childArgs += @('-Port', [string]$Port) }
+            if ($Force) { $childArgs += '-Force' }
+            if ($Quiet) { $childArgs += '-Quiet' }
+            & powershell.exe @childArgs
+            if ($LASTEXITCODE -ne 0) { $worst = 1 }
+        }
+        Say ''
+        if ($worst -eq 0) { Say 'ALL PROFILES: installed.' 'Green' }
+        else { Say 'ALL PROFILES: finished with problems (see above).' 'Yellow' }
+        exit $worst
     }
 }
 
@@ -405,8 +558,48 @@ if ($Diagnose) {
         } catch { Warn ('/armor/ui not answering: ' + $_.Exception.Message) }
     } else {
         Warn 'DSH not listening, live probe skipped'
+        $script:problems.Add('live probe skipped: nothing on port ' + $port + ' answered, so the installed files were NOT verified against a running host. Start DSH Desktop and rerun -Diagnose.')
     }
     Say ''
+    Info ('port source: ' + $portHow)
+    Info ('running profile: ' + $(if ($script:runningProfileName) { $script:runningProfileName } else { '(unknown)' }))
+    # 候选清单独立算：带 -DshHome / -ProfileDir 时 $allProfiles 是空的，
+    # 但用户恰恰最需要在那时候看到「你到底看见了哪几个 profile」。
+    $diagCands = @()
+    if ($DshHome) {
+        $diagCands = @(Get-ProfilesUnder $DshHome)
+    } elseif ($ProfileDir) {
+        $diagCands = @((Get-Item -LiteralPath $ProfileDir).FullName)
+    } else {
+        foreach ($h3 in (Get-HomeCandidates | Where-Object { Test-Path -LiteralPath $_ })) {
+            $diagCands += @(Get-ProfilesUnder $h3)
+        }
+    }
+    $diagUniq = @()
+    $diagSeen = @{}
+    foreach ($dp in $diagCands) {
+        $dk = Normalize-Path $dp
+        if (-not $diagSeen.ContainsKey($dk)) { $diagSeen[$dk] = $true; $diagUniq += $dp }
+    }
+    Info ('candidates found: ' + $diagUniq.Count)
+    if ($diagUniq.Count -gt 0) {
+        Info 'profile candidates (score):'
+        foreach ($cp2 in $diagUniq) {
+            $sc = 40
+            $lf = Split-Path $cp2 -Leaf
+            if ($lf -eq 'web') { $sc = 60 }
+            if ((Normalize-Path $cp2) -like '*/dsh-desktop/harness/profiles/*') { $sc = 75 }
+            if ((Normalize-Path $cp2) -like '*/appdata/local/dsh-desktop/harness/profiles/web') { $sc = 90 }
+            if ((Normalize-Path $cp2) -like '*/appdata/roaming/dsh-desktop/harness/profiles/web') { $sc = 100 }
+            if ($script:runningProfileName -and $lf -eq $script:runningProfileName) { $sc += 500 }
+            if ($lf -match 'safe-mode|broken|test|temp') { $sc = 5 }
+            Info ('  [' + $sc + '] ' + $cp2)
+        }
+    }
+    if ($diagUniq.Count -gt 1) {
+        Info 'tip: install.cmd -AllProfiles installs into every profile above;'
+        Info '     install.cmd -ProfileDir <one of them> targets exactly one.'
+    }
     if ($script:problems.Count -eq 0) { Say 'DIAGNOSE: no problems found.' 'Green' }
     else { foreach ($p in $script:problems) { Say ('  PROBLEM: ' + $p) 'Red' } }
     Say 'Nothing was modified.' 'DarkGray'
@@ -418,6 +611,11 @@ if ($Diagnose) {
 # ---------------------------------------------------------------------------
 if ($Uninstall) {
     Step 'UNINSTALL'
+    # 双击 uninstall.cmd 时窗口可能在报错前就被关掉；先把全过程落到文件里。
+    try {
+        $logPath = Join-Path $here 'uninstall.log'
+        Start-Transcript -Path $logPath -Force | Out-Null
+    } catch { }
     $cfg = Read-Text $pkgJson | ConvertFrom-Json
     if ($cfg.dependencies -and $cfg.dependencies.PSObject.Properties[$pkgName]) {
         $cfg.dependencies.PSObject.Properties.Remove($pkgName)
@@ -438,7 +636,7 @@ if ($Uninstall) {
         try {
             [System.IO.Directory]::Delete($dest)
             Ok ('removed junction -> ' + $lt + '   (source untouched)')
-        } catch { Problem ('could not remove junction: ' + $_.Exception.Message) }
+        } catch { Problem ('could not remove junction: ' + $dest + '  ->  ' + $_.Exception.Message) }
     } elseif (Test-Path -LiteralPath $dest) {
         if ((Normalize-Path $here) -eq (Normalize-Path $dest)) {
             Warn 'target IS the source directory and it is not a link. nothing deleted.'
@@ -458,8 +656,17 @@ if ($Uninstall) {
     }
 
     Say ''
+    if ($script:problems.Count -gt 0) {
+        foreach ($p3 in $script:problems) { Say ('  LEFTOVER: ' + $p3) 'Red' }
+        Say '' 
+        Say 'Uninstall INCOMPLETE.' 'Yellow'
+        Say '  The registry entries (dependencies / dsh.profile.bundles) are gone, so the plugin will' 'Yellow'
+        Say '  not load any more. The leftovers above still exist on disk.' 'Yellow'
+        Say '  Fix the ACL / permission on those paths, or delete them by hand, then run uninstall.cmd again.' 'Yellow'
+        exit 1
+    }
     Say 'Uninstalled. Restart DSH Desktop to unload it.' 'Cyan'
-    return
+    exit 0
 }
 
 # ---------------------------------------------------------------------------
@@ -655,6 +862,7 @@ else { Problem 'prompt/ is empty' }
 
 if ($listenPid) {
     $liveOk = $false
+    $script:liveVerified = $true
         if ($probeMismatch) { Warn 'live probe below answers on the port, but that process belongs to a different profile than the one just installed' }
     try {
         $r = Invoke-WebRequest -Uri ('http://127.0.0.1:' + $port + '/armor/ui') -UseBasicParsing -TimeoutSec 4
@@ -666,6 +874,11 @@ if ($listenPid) {
     if (-not $liveOk) { Info 'fully quit DSH Desktop (tray icon too) and start it again; then reopen this URL' }
 } else {
     Warn ('DSH Desktop is not listening on ' + $port + '; live check skipped')
+    $script:liveVerified = $false
+}
+
+if ($probeMismatch) {
+    Problem ('the live port ' + $port + ' answers, but from a different profile than ' + $resolved + '. Files were written to the profile you asked for; the running host will not see them until it uses that profile.')
 }
 
 # ---------------------------------------------------------------------------
@@ -673,11 +886,15 @@ if ($listenPid) {
 # ---------------------------------------------------------------------------
 Say ''
 Say '============================================================' 'DarkCyan'
-if ($script:problems.Count -eq 0) {
-    Say '  RESULT: installed, no problems found' 'Green'
-} else {
+if ($script:problems.Count -gt 0) {
     Say ('  RESULT: installed with ' + $script:problems.Count + ' problem(s)') 'Red'
     foreach ($p in $script:problems) { Say ('    - ' + $p) 'Red' }
+} elseif ($script:liveVerified) {
+    Say '  RESULT: installed and verified against the running host' 'Green'
+} else {
+    Say '  RESULT: installed, NOT verified -- DSH Desktop was not running,' 'Yellow'
+    Say '          so nothing checked that the host actually picks the plugin up.' 'Yellow'
+    Say '          Start DSH Desktop, pick the preset card, then run: install.cmd -Diagnose' 'Yellow'
 }
 Say '============================================================' 'DarkCyan'
 Say ''

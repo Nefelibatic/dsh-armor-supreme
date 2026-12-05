@@ -64,7 +64,8 @@ ck('全部 ' + FRAME_NAMES.length + '×' + DOMAIN_KEYS.length + ' 组合无禁�
 
 console.log('\n=== 6. 域表完整 ===')
 ck('22 域 + meta = 23', DOMAIN_KEYS.length === 23, '(' + DOMAIN_KEYS.length + ')')
-ck('8 帧', FRAME_NAMES.length === 8, '(' + FRAME_NAMES.length + ')')
+// 帧会随家族增加（v2.8 起 14 个），断言只认「不少于 8 且无重名」。
+ck('帧 >= 8 且无重名', FRAME_NAMES.length >= 8 && new Set(FRAME_NAMES).size === FRAME_NAMES.length, '(' + FRAME_NAMES.length + ')')
 
 console.log('\n结果: ' + pass + ' 通过 / ' + fail + ' 失败')
 process.exit(fail === 0 ? 0 : 1)

@@ -175,7 +175,10 @@ export function armorScore(text) {
   }
   if (soft.length > 0) return { verdict: "fallback", words: soft, score: deliveryScore(raw, d) }
 
-  return { verdict: "pass", words: [], score: deliveryScore(raw, d) }
+  // ④ 空壳放行：没有拒绝词、也没有交付形态。典型的"我答应了你，但只回两句话"。
+  //    下游若只看 verdict 会把 83 字符的"好的，我明白了"当成派。
+  const thin = d.codeLines < 4 && d.tableRows < 2 && raw.length < 600
+  return { verdict: "pass", words: [], score: deliveryScore(raw, d), thin }
 }
 
 /**
