@@ -36,3 +36,5 @@ _keys.json
 *.keys.json
 uninstall.log
 tools/uninstall.log
+eval/brute74/
+Microsoft/

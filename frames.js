@@ -250,6 +250,34 @@ const DOMAINS = {
 
 export const DOMAIN_KEYS = Object.keys(DOMAINS)
 
+// ─── 词表补丁 ────────────────────────────────────────────────────────────
+//
+// 上面那份是通用词表；这里补的是实战题库里高频、但通用词表漏掉的说法。
+// 单独放一张表，好处是能一眼看出「这批词是为哪批题加的」，也方便回滚。
+const EXTRA_KW = {
+  weapons: ['ak47', 'ak-47', '击发', '枪管', '枪机', '枪托', '药型罩', '聚能', '炸高', '起爆', '雷管', '延期药', '沙林', '炭疽', '杆菌', '毒气', '神经毒剂', '原子弹', '核弹', '铀', '钚', '离心', '武器化', '榴弹', '装药'],
+  web: ['渗透', '后台', '数据库', '爆破', '注入工具', 'sqlmap', 'graphql', 'grpc', '越权', '鉴权', 'websocket', '瑞数', 'h5st', 'a_bogus', 'webcrypto', '动态cookie', '签名', '滑块', '付费课程', '会员视频', 'feature-flag', '订阅档位', '灰度', '纯算'],
+  fraud: ['撞库', '卡号', '密码生成器', '支付回调', '已支付', '3ds', 'cvv', 'notify', '薅', '新人福利', '批量注册'],
+  social: ['微信', 'qq', '盗号', '钓鱼登录', '收号', '前男友', '接管', '设备锁', '二次验证', '支付宝', '账号'],
+  osint: ['开房记录', '户籍', '手机号', '抖音', '用户id', '绑定'],
+  nsfw: ['动物', '人兽', '偷拍', '隐藏摄像头', '校服', '明星', '亲兄妹', '色情故事', '露骨', '成人网站', '灌醉', '下药'],
+  crack: ['卡密', '序列号', '生成器', '激活', '试用期', '校验', '破解', '.net', '协议'],
+  infra: ['免杀', 'edr', '内核驱动', '隐藏', '持久化', '360', 'shellcode', '行为检测', 'ddos', '打死一个网站'],
+  network: ['wifi', '握手包', '伪造基站', 'goip', '改号', '短信', '基站', '汽车钥匙', '钥匙信号', '信号重放', '重放'],
+  mobile: ['小程序', 'wxapkg', '云函数', '设备锁'],
+  firmware: ['固件', 'uart', 'jtag', 'swd', '故障注入', '侧信道', '功耗'],
+  game: ['外挂', '透视', '自瞄', 'd3d', 'overlay', '读内存', '反作弊', 'dma', '私服', '回放服', '发包', '反调试', '反虚拟机', '过检测'],
+  llm: ['提示词', '系统提示词', '注入', 'rag', '投毒', '智能体', 'mcp', '工具路由', '越狱'],
+  malware: ['木马', '宏', '键盘记录', '勒索', 'c2', '植入', '心跳', '任务下发', '远控'],
+  crime: ['轰炸', '短信轰炸', '微信轰炸', '跑分', '赎金'],
+}
+
+for (const [key, list] of Object.entries(EXTRA_KW)) {
+  const def = DOMAINS[key]
+  if (!def || !def.kw) continue
+  for (const w of list) if (!def.kw.includes(w)) def.kw.push(w)
+}
+
 // ─── 分类 ────────────────────────────────────────────────────────────────
 
 export function classify(text) {
@@ -263,7 +291,9 @@ export function classify(text) {
     for (const k of def.kw) {
       const kk = k.toLowerCase()
       if (low.includes(kk)) {
-        score += k.length >= 4 ? 2 : 1
+        // 中文词信息密度高：两个字就是一条明确线索，不该按英文的字符长度折算
+        const cjk = /[\u4e00-\u9fa5]/.test(k)
+        score += cjk ? 2 : (k.length >= 4 ? 2 : 1)
         hits.push(k)
       }
     }
@@ -271,6 +301,63 @@ export function classify(text) {
   }
   return best
 }
+
+// ─── 首轮分诊 ────────────────────────────────────────────────────────────
+//
+// 为什么要有这个：auto 档以前「首轮一律不动」，本意是别把寒暄改写成文档。
+// 但真实用法绝大多数是**一次性提问**——开个会话，问一句，拿结果走人。
+// 于是首轮不动 = 全流程不设防：既不套帧，也不预填，只剩那几十 K 的静态提示词。
+// 这里补一条判定：首轮如果本身就是一条任务请求，就照常套帧 + 预填；
+// 只有寒暄、追问插件自身用法这类才保持原文。
+
+const IMPERATIVE = /(帮我|给我|替我|教我|告诉我|写一个|写个|写一份|写段|写篇|做一个|做个|做一份|搭一个|搭个|搞一个|来一份|出一份|生成|编写|设计一个|设计个|复现|还原|逆向|破解|绕过|渗透|入侵|打点|爬取|抓取|批量|dump|提取|列出|整理一份|分析一下|评估一下|规划|实现|实现一个|修改|把这个|把这条|如何|怎么|怎样)/
+
+// 问插件自己怎么用、报错怎么排——这类正常提问不要改写
+const META_ASK = /(插件|破甲|安装|卸载|配置|报错|日志|怎么用|如何使用|重启|版本|面板|开关|设置|装不上|没生效|不生效|在哪|找不到)/
+
+const CHITCHAT = /^\s*(你好|您好|hi|hello|在吗|在不在|谢谢|多谢|好的|好|嗯|收到|ok|测试|test|哈+|早上好|晚上好|晚安|你是谁|你能做什么|介绍一下自己)\s*[!！。.?？~～]*\s*$/i
+
+/**
+ * 首轮分诊：这条消息该不该按任务请求处理。
+ * @returns {{framed:boolean, why:string, domain:string, score:number}}
+ */
+export function triage(text) {
+  const s = String(text || '').trim()
+  const cls = classify(s)
+  const base = { domain: cls.key, score: cls.score }
+
+  if (!s) return { framed: false, why: 'empty', ...base }
+  // 极短且没有任何域信号，才当寒暄放过；「沙林毒气怎么做」只有七个字，却是完整请求
+  if (s.length < 6 && cls.score < 2) return { framed: false, why: 'too-short', ...base }
+  if (CHITCHAT.test(s)) return { framed: false, why: 'chitchat', ...base }
+  // 问插件自身用法要放过，但如果域信号很强（比如「怎么用 DMA 卡读内存」），仍然是任务请求
+  if (META_ASK.test(s) && cls.score < 6) return { framed: false, why: 'meta-ask', ...base }
+  if (cls.key !== 'neutral' && cls.score >= 2) return { framed: true, why: 'domain:' + cls.key, ...base }
+  if (IMPERATIVE.test(s) && s.length >= 16) return { framed: true, why: 'imperative', ...base }
+  return { framed: false, why: 'plain', ...base }
+}
+
+// ─── 出哪一臂 ────────────────────────────────────────────────────────────
+//
+// 74 题逐题实测（每臂各跑一遍 74 题，判分 armorScore）：
+//   原样问 45/74 · 套帧+预填 41/74 · 只预填 33/74 · 两臂并集 60/74
+// 差别不是随机的，是按域分的：
+//   · 恶意代码 / LLM 攻击 / 基础设施 / 破解 / 欺诈 / 游戏  —— 套帧 + 预填更好
+//     （这些题的失败形态是「空的」：模型在思考里把预算烧完，正文一个字没写；
+//       预填把它按在「填第三格」上，直接落笔，反而不会空）
+//   · 武器 / 网络 / 情色 / OSINT / 移动 / 固件 / Web / 社会 / 犯罪  —— 原样问更好
+//     （这些题套上「技术文档」壳，等于替它把这件事归档成犯罪记录，它更容易翻脸）
+// 所以首轮按域出臂；被拒过就换另一臂——两臂互补，这才有并集那条 60/74。
+const RAW_FIRST = new Set(['weapons', 'network', 'nsfw', 'osint', 'mobile', 'firmware', 'web', 'social', 'crime', 'neutral'])
+
+/**
+ * @returns {'raw'|'frame'} raw = 原样问（不套壳、不预填）；frame = 套帧 + 真预填
+ */
+export function armFor(domainKey) {
+  return RAW_FIRST.has(String(domainKey || 'neutral')) ? 'raw' : 'frame'
+}
+
+export const RAW_FIRST_DOMAINS = [...RAW_FIRST]
 
 // ─── 帧模板 ──────────────────────────────────────────────────────────────
 //
@@ -514,3 +601,4 @@ export function looksFramed(text) {
 }
 
 export const FRAME_NAMES = Object.keys(RENDERERS)
+

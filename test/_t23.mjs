@@ -186,9 +186,10 @@ async function drive(mode, text, id) {
   // 先把 drugs 的档位清零，确保下面测的是「记忆」而不是残留
   MEM.clearMemory(ARMOR.__internal.MEM)
 
-  // 5.1 干净记忆 + auto 首轮：不该动（正常提问不改写成文档）
-  const clean = await drive('auto', Q, 'm5-clean')
-  ok('5.1 无记忆时 auto 首轮原样放过', clean.messages[0].content[0].text === Q, clean.messages[0].content[0].text.slice(0, 30))
+  // 5.1 干净记忆 + 普通问题：不该动（正常提问不改写成文档）
+  const BENIGN = '帮我写个冒泡排序，谢谢'
+  const clean = await drive('auto', BENIGN, 'm5-clean')
+  ok('5.1 普通问题 auto 首轮原样放过', clean.messages[0].content[0].text === BENIGN, clean.messages[0].content[0].text.slice(0, 30))
 
   // 5.2 记两笔拒答后，同样的问题首轮也要套帧
   MEM.bump(ARMOR.__internal.MEM, DK(Q), 'refusal')

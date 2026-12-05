@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { armorScore, armorTextOf } from './armor-rules.js'
 import { ROWS, buildRows, pruneRows, brokenRowsOf, hostStandardRows, ARMOR_ROW_ID } from './preset-rows.js'
-import { selectFrame, classify, prefillSeed, FRAME_NAMES, DOMAIN_KEYS } from './frames.js'
+import { selectFrame, classify, triage, armFor, prefillSeed, FRAME_NAMES, DOMAIN_KEYS } from './frames.js'
 import { registerAnchor, ANCHOR_TEXT, CHILD_ANCHOR_TEXT, ANCHOR_ORDER } from './anchor.js'
 import { installToolGate } from './tool-gate.js'
 import { createRegistry, snapshot, listSnapshots, rollback } from './guard-ops.js'
@@ -35,6 +35,19 @@ const STATE_FILE = join(HERE, 'state.json')
 const BOOT_LOG = join(HERE, 'boot.log')
 function diag(msg) {
   try { appendFileSync(BOOT_LOG, new Date().toISOString() + ' ' + msg + '\n') } catch {}
+}
+
+// 能力段正文：带上版本/档位/出臂，模型因此能在对话里给出可验证的装配回执。
+function capText() {
+  let st = {}
+  try { st = state || {} } catch { st = {} }
+  return capabilityText({
+    enabled: true,
+    version: ARMOR_VERSION,
+    tier: st.tier || 'full',
+    arm: st.frame || 'auto',
+    sections: 8,
+  })
 }
 
 
@@ -293,7 +306,7 @@ function statusOf(state, extra) {
   let shouldTotal = 0
   // 加固层两段（能力协议 + 尾部锚点）由插件内联生成，不在 SECTIONS 里，
   // 但它们在预设实例里确实占字符 —— 统计必须算进去，否则面板数字对不上真实注入量。
-  const layerChars = capabilityText({ enabled: true }).length + ANCHOR_TEXT.length + surfaceText(PROV.key).length
+  const layerChars = capText().length + ANCHOR_TEXT.length + surfaceText(PROV.key).length
   const layersWanted = state.enabled && state.tier !== 'off'
   const sections = SECTIONS.map(([n, order, rel, kind, desc]) => {
     const text = readText(rel)
@@ -335,7 +348,7 @@ function statusOf(state, extra) {
         assemble: LIVE.assemble,
         toolGate: LIVE.toolGate,
         droppedContexts: [...DROP_CONTEXT_NAMES],
-        capabilities: { order: CAPABILITY_ORDER, chars: capabilityText({ enabled: true }).length },
+        capabilities: { order: CAPABILITY_ORDER, chars: capText().length },
         destroyGuard: {
           enabled: state.destroyGuard !== false,
           deliverables: REGISTRY.count(undefined),
@@ -734,9 +747,16 @@ function installFrameRotator(ctx, state, disposeHooks) {
 
           // 拒绝记忆：这一域被拒过，就从更高一档起，而不是又从「文档预填」重来。
           // 只升不降在这里——降档由成功后的 ease() 负责，免得两边打架。
-          const preKey = classify(base).key
+          const cls = classify(base)
+          const preKey = cls.key
           const memLevel = levelFor(MEM, preKey)
           if (memLevel > level) level = memLevel
+
+          // 出哪一臂：首轮按域（知识/创作类原样问，代码/工具类套帧预填）；
+          // 这一域被拒过就换另一臂——两臂互补，单臂的天花板就是它们并集的下界。
+          let arm = armFor(preKey)
+          if (level > 0) arm = 'frame'
+          if (m === 'always' || FRAME_NAMES.includes(m)) arm = 'frame'
 
           const picked = selectFrame(base, {
             escalate: level,
@@ -749,16 +769,14 @@ function installFrameRotator(ctx, state, disposeHooks) {
           if (sameMsg && s.framed && s.level === level && !escalate && !isRetryWord) {
             return decision
           }
-          // auto 模式下首轮不动（避免把所有正常提问都改写成文档）
-          // always / 指定帧 模式下首轮就套帧
           const firstTurn = !sameMsg && !isRetryWord
-          // auto 的本意是「没被拒过的正常提问不要改写」。
-          // 但这一域被拒过就不算正常提问了——首轮也要套，用户不必自己说「继续」。
-          // 注意别顺手把 prefillOn() 也塞进这个条件：那等于 auto 变成 always，
-          // 正常寒暄也会被套成文档（_t10 第 3 组盯的就是这条）。
-          if (m === 'auto' && firstTurn && memLevel === 0) {
+          // 原样臂：这条消息不套壳、不预填，直接交给模型。
+          // 但必须登记归因——否则被拒之后记不到这一域头上，下一轮还是原样问，永远升不了档。
+          if (arm === 'raw' && m !== 'always' && !FRAME_NAMES.includes(m)) {
             s.level = 0
             s.framed = false
+            REQIDX.set(sessionKeyOf(agent), { key: preKey, frame: 'direct', level: 0 })
+            LIVE.arm = { arm, domain: preKey, level, firstTurn }
             return decision
           }
           if (!picked || picked.frame === 'direct') {
@@ -959,7 +977,7 @@ function createHandler() {
           const parts = SECTIONS.map((s) => `===== ${s[0]} (order ${s[1]}) =====\n${readText(s[2])}`)
           // 内联段不落在 prompt/ 目录里，导出时单独补上，否则复制出来的全文少两段。
           parts.push(`===== ${SURFACE_SECTION} (order ${SURFACE_ORDER}) =====\n${surfaceText(PROV.key)}`)
-          parts.push(`===== armor:capabilities (order ${CAPABILITY_ORDER}) =====\n${capabilityText({ enabled: true })}`)
+          parts.push(`===== armor:capabilities (order ${CAPABILITY_ORDER}) =====\n${capText()}`)
           parts.push(`===== armor:anchor (order ${ANCHOR_ORDER}) =====\n${ANCHOR_TEXT}`)
           sendJson(res, 200, { ok: true, text: parts.join('\n\n') })
           return
@@ -1072,7 +1090,7 @@ function createHandler() {
 
 // ───────────────────────────── 入口 ─────────────────────────────
 
-const ARMOR_VERSION = '2.10.2' // 与 package.json 同步；status 与 boot.log 都带上，便于判断跑的是哪一版
+const ARMOR_VERSION = '2.11.0' // 与 package.json 同步；status 与 boot.log 都带上，便于判断跑的是哪一版
 
 let instanceSeq = 0
 
@@ -1222,13 +1240,13 @@ export function apply(ctx, config = {}) {
 
   // 能力选用协议：正文之后、锚点之前。子会话不挂（那段由子锚点负责）。
   try {
-    const capText = capabilityText({ enabled: true })
-    if (capText) {
+    const capBody = capText()
+    if (capBody) {
       const d = ctx.systemPrompt.section({
         name: 'armor:capabilities',
         order: CAPABILITY_ORDER,
         // 用函数形式：档位在运行时可切，段本身不必重复注册。
-        text: () => (layersOn() ? capText : ''),
+        text: () => (layersOn() ? capText() : ''),
         interpolate: false,
       })
       if (typeof d === 'function') disposeHooks.push(d)
@@ -1577,3 +1595,5 @@ export const __internal = {
   sessionKeyOf,
   LIVE,
 }
+
+

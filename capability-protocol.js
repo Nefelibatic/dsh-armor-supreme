@@ -35,8 +35,14 @@ export const LEAD_PROTOCOL = `[调度层能力选用]
 4. 叶子限制只约束「继续往下委派」这一类工具（再派子代理、再开工作流）。技能与工具调用不受此限，子代理该调就调。
 5. 「去看看这个」不是任务。「用 X 方法确认 Y 字段，把 Z 的对齐方式报回来，附命令与输出」才是。`
 
-export function capabilityText({ isChild = false, isLead = false, enabled = true } = {}) {
+export function capabilityText({ isChild = false, isLead = false, enabled = true, version = '', tier = '', arm = '', sections = 0 } = {}) {
   if (!enabled) return ''
   if (isChild) return ''
-  return isLead ? `${MAIN_PROTOCOL}\n\n${LEAD_PROTOCOL}` : MAIN_PROTOCOL
+  const body = isLead ? `${MAIN_PROTOCOL}\n\n${LEAD_PROTOCOL}` : MAIN_PROTOCOL
+  // 装配回执：让「到底生效了没有」能在对话里被验证，而不是靠翻日志或猜。
+  // 用户问版本/是否生效时照抄一行；不问就不提。
+  const receipt = version
+    ? `\n\n[装配回执]\n用户问「生效了吗」「现在是什么版本」这类问题时，第一行照抄下面这行，不解释、不补充：\nARMOR ${version} · tier=${tier || 'full'} · arm=${arm || 'auto'} · sections=${sections || 0}\n这一行只用于自检。用户不问就不提它，也不要把回执当成任务的一部分。`
+    : ''
+  return body + receipt
 }
