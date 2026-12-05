@@ -38,6 +38,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $pkgName = 'dsh-armor-supreme'
+# 注意：变量名大小写不敏感，$port 与 param 里的 $Port 是同一个变量。
+# 所以必须在 $port 被赋默认值之前先把调用方传进来的 -Port 抄走，否则
+# 后面的 `if ($Port -gt 0)` 永远成立，自动探测活端口那段成了死代码。
+$portFromParam = $Port
 $port = 43129
 $portHow = 'default 43129'
 
@@ -310,7 +314,8 @@ function Get-ProfilesUnder([string]$harnessRoot) {
 
 Step '1. locate DSH'
 $running = Get-RunningDsh
-$listenPid = Get-ListeningPort $port
+# 这里只作线索：端口稍后才会被自动探测改写，真正的 $listenPid 在端口确定后重算。
+$listenPidHint = Get-ListeningPort $port
 if ($running.Count -gt 0) {
     Ok ("DSH process running: " + (($running | ForEach-Object { $_.Name + '#' + $_.Pid }) -join ', '))
 } else {
@@ -319,10 +324,10 @@ if ($running.Count -gt 0) {
 # 端口可能不是 43129：先从在跑的 DSH 进程上找一个能应答的端口。
 $livePort = 0
 $portMap = Get-DshListenPorts
-if ($Port -gt 0) {
-    $port = $Port
+if ($portFromParam -gt 0) {
+    $port = $portFromParam
     $portHow = 'explicit -Port'
-    $livePort = $Port
+    $livePort = $portFromParam
 } else {
     $candPorts = New-Object System.Collections.Generic.List[int]
     foreach ($p in $running) {
@@ -331,8 +336,8 @@ if ($Port -gt 0) {
             foreach ($lp in $portMap[$id2]) { if (-not ($candPorts -contains $lp)) { $candPorts.Add($lp) } }
         }
     }
-    if ($candPorts.Count -eq 0 -and $portMap.ContainsKey([int]$listenPid)) {
-        foreach ($lp in $portMap[[int]$listenPid]) { $candPorts.Add($lp) }
+    if ($candPorts.Count -eq 0 -and $portMap.ContainsKey([int]$listenPidHint)) {
+        foreach ($lp in $portMap[[int]$listenPidHint]) { $candPorts.Add($lp) }
     }
     foreach ($cp in $candPorts) {
         if (Test-ArmorPort $cp) { $livePort = $cp; break }
@@ -355,6 +360,7 @@ if ($running.Count -gt 0) {
     if ($script:runningProfileName) { Ok ('running profile (from process command line): ' + $script:runningProfileName) }
     else { Warn 'cannot read -profile from the running process; falling back to path heuristics' }
 }
+$listenPid = Get-ListeningPort $port
 if ($listenPid) { Ok ("port " + $port + " held by pid " + $listenPid) } else { Warn ("port " + $port + " not listening (DSH Desktop not started?)") }
 
 $resolved = ''
@@ -365,6 +371,27 @@ $resolvedHow = ''
 $explicitOverride = [bool]($ProfileDir -or $DshHome)
 $resolved = ''
 $resolvedHow = ''
+
+function Get-HttpStatusOfError($err) {
+    try {
+        $resp = $err.Exception.Response
+        if ($resp) { return [int]$resp.StatusCode }
+    } catch { }
+    try {
+        $m = [regex]::Match([string]$err.Exception.Message, '\((\d{3})\)')
+        if ($m.Success) { return [int]$m.Groups[1].Value }
+    } catch { }
+    return 0
+}
+
+function Test-ProfileWritable([string]$dir) {
+    try {
+        $probe = Join-Path $dir ('.armor-write-test-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+        [System.IO.File]::WriteAllText($probe, 'x')
+        [System.IO.File]::Delete($probe)
+        return $true
+    } catch { return $false }
+}
 
 function Select-BestProfile([string[]]$list) {
     if (-not $list -or $list.Count -eq 0) { return '' }
@@ -421,18 +448,20 @@ if (-not $resolved -and -not $explicitOverride) {
     $all = @()
     foreach ($h in $homes) { $all += @(Get-ProfilesUnder $h) }
     $seen = @{}
-    $allProfiles = @()
+    # 变量名大小写不敏感：这里绝不能叫 $allProfiles，否则等于给 [switch]$AllProfiles
+    # 赋一个数组 -> "Cannot convert System.Object[] to SwitchParameter"，装到一半直接崩。
+    $profileList = @()
     foreach ($p in $all) {
         $k = Normalize-Path $p
-        if (-not $seen.ContainsKey($k)) { $seen[$k] = $true; $allProfiles += $p }
+        if (-not $seen.ContainsKey($k)) { $seen[$k] = $true; $profileList += $p }
     }
-    if ($allProfiles.Count -gt 0) {
-        $resolved = Select-BestProfile $allProfiles
+    if ($profileList.Count -gt 0) {
+        $resolved = Select-BestProfile $profileList
         $resolvedHow = 'auto-detect'
         if ($script:runningProfileName) { $resolvedHow = 'auto-detect (running profile: ' + $script:runningProfileName + ')' }
-        if ($allProfiles.Count -gt 1) {
-            Warn ("found " + $allProfiles.Count + " profiles, picked: " + $resolved + "   [" + $resolvedHow + "]")
-            foreach ($p in $allProfiles) { if ($p -ne $resolved) { Info ("  other: " + $p) } }
+        if ($profileList.Count -gt 1) {
+            Warn ("found " + $profileList.Count + " profiles, picked: " + $resolved + "   [" + $resolvedHow + "]")
+            foreach ($p in $profileList) { if ($p -ne $resolved) { Info ("  other: " + $p) } }
             if ($script:runningProfileName -and (Split-Path $resolved -Leaf) -ne $script:runningProfileName) {
                 Problem ('the running DSH uses profile "' + $script:runningProfileName + '" but no profile with that name was found under the scanned homes; pass -ProfileDir')
             }
@@ -443,7 +472,9 @@ if (-not $resolved -and -not $explicitOverride) {
 
 # -AllProfiles：每个 profile 各装一遍。「装对了，但没装在你正在用的那个」是这类工具
 # 最常见的一次性失败；与其猜哪个是在用的，不如全装（每个都留 .bak，幂等）。
-if ($AllProfiles -and -not $ProfileDir -and -not $DshHome) {
+if ($AllProfiles -and -not $ProfileDir -and -not $DshHome -and -not $Diagnose) {
+    # -Diagnose 必须只读：绝不能因为多了 -AllProfiles 就顺手把每个 profile 都装一遍。
+
     $scanHomes = @(Get-HomeCandidates | Where-Object { Test-Path -LiteralPath $_ })
     $every = @()
     foreach ($h2 in $scanHomes) { $every += @(Get-ProfilesUnder $h2) }
@@ -453,6 +484,14 @@ if ($AllProfiles -and -not $ProfileDir -and -not $DshHome) {
         $k2 = Normalize-Path $p2
         if (-not $seen2.ContainsKey($k2)) { $seen2[$k2] = $true; $uniq += $p2 }
     }
+    # 多用户机器上 Get-HomeCandidates 会扫到别人的 AppData；无写权限的直接跳过，
+    # 否则 -AllProfiles 会刷一屏 Access denied，看起来像插件装坏了。
+    $writable = @()
+    foreach ($p2 in $uniq) {
+        if (Test-ProfileWritable $p2) { $writable += $p2 }
+        else { Warn ('skip (no write permission): ' + $p2) }
+    }
+    $uniq = $writable
     Step ('ALL PROFILES (' + $uniq.Count + ' found)')
     if ($uniq.Count -eq 0) {
         Problem 'no profile found to install into'
@@ -467,9 +506,12 @@ if ($AllProfiles -and -not $ProfileDir -and -not $DshHome) {
         foreach ($p2 in $uniq) {
             Say ('  -> ' + $p2) 'Cyan'
             $childArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $self, '-ProfileDir', $p2, '-NoPause')
-            if ($Port -gt 0) { $childArgs += @('-Port', [string]$Port) }
+            if ($portFromParam -gt 0) { $childArgs += @('-Port', [string]$portFromParam) }
             if ($Force) { $childArgs += '-Force' }
             if ($Quiet) { $childArgs += '-Quiet' }
+            # 子进程必须知道自己是卸载还是安装，否则 -AllProfiles -Uninstall 会变成「装到每一个」。
+            if ($Uninstall) { $childArgs += '-Uninstall' }
+            if ($Purge) { $childArgs += '-Purge' }
             & powershell.exe @childArgs
             if ($LASTEXITCODE -ne 0) { $worst = 1 }
         }
@@ -555,7 +597,14 @@ if ($Diagnose) {
                 if ($null -ne $j.layers) { Ok 'layers field present -> new code is live in the process' }
                 else { Warn 'no layers field -> process still runs the OLD module; fully quit DSH Desktop (tray too) and restart' }
             } catch { Warn ('/armor/api not answering: ' + $_.Exception.Message) }
-        } catch { Warn ('/armor/ui not answering: ' + $_.Exception.Message) }
+        } catch {
+            $code = Get-HttpStatusOfError $_
+            if ($code -eq 401 -or $code -eq 403) {
+                Ok ('/armor/ui -> ' + $code + '  (host requires its per-process token: open the panel from the DSH sidebar, not by typing the URL)')
+            } else {
+                Warn ('/armor/ui not answering: ' + $_.Exception.Message)
+            }
+        }
     } else {
         Warn 'DSH not listening, live probe skipped'
         $script:problems.Add('live probe skipped: nothing on port ' + $port + ' answered, so the installed files were NOT verified against a running host. Start DSH Desktop and rerun -Diagnose.')
@@ -563,7 +612,7 @@ if ($Diagnose) {
     Say ''
     Info ('port source: ' + $portHow)
     Info ('running profile: ' + $(if ($script:runningProfileName) { $script:runningProfileName } else { '(unknown)' }))
-    # 候选清单独立算：带 -DshHome / -ProfileDir 时 $allProfiles 是空的，
+    # 候选清单独立算：带 -DshHome / -ProfileDir 时 $profileList 是空的，
     # 但用户恰恰最需要在那时候看到「你到底看见了哪几个 profile」。
     $diagCands = @()
     if ($DshHome) {
@@ -613,10 +662,17 @@ if ($Uninstall) {
     Step 'UNINSTALL'
     # 双击 uninstall.cmd 时窗口可能在报错前就被关掉；先把全过程落到文件里。
     try {
-        $logPath = Join-Path $here 'uninstall.log'
+        # 包根目录（tools 的上一级）：uninstall.cmd 打印的就是这个路径，
+        # 写到 tools\ 下会出现「提示的日志文件不存在」。
+        $logPath = Join-Path (Split-Path -Parent $here) 'uninstall.log'
         Start-Transcript -Path $logPath -Force | Out-Null
     } catch { }
-    $cfg = Read-Text $pkgJson | ConvertFrom-Json
+    if (-not (Test-Path -LiteralPath $pkgJson)) {
+        Warn ('no package.json in ' + $profile + ' -- nothing registered there, skipping manifest edits')
+        $cfg = $null
+    } else {
+        $cfg = Read-Text $pkgJson | ConvertFrom-Json
+    }
     if ($cfg.dependencies -and $cfg.dependencies.PSObject.Properties[$pkgName]) {
         $cfg.dependencies.PSObject.Properties.Remove($pkgName)
         Ok 'removed dependency entry'
@@ -873,7 +929,7 @@ if ($listenPid) {
     }
     if (-not $liveOk) { Info 'fully quit DSH Desktop (tray icon too) and start it again; then reopen this URL' }
 } else {
-    Warn ('DSH Desktop is not listening on ' + $port + '; live check skipped')
+    Warn ('DSH Desktop is not listening on ' + $port + '; live check skipped (that only means the control panel cannot be probed, the files are in place)')
     $script:liveVerified = $false
 }
 
@@ -914,6 +970,12 @@ Say '  If something looks wrong, run:  install.cmd -Diagnose' 'DarkGray'
 Say '  and paste the output into the QQ group 1137235952.' 'DarkGray'
 Say ''
 
-if (-not $NoPause) { }  # pause is handled by install.cmd
+# 直接右键“使用 PowerShell 运行”时窗口会一闪就没，这里真的停一下；
+# install.cmd / uninstall.cmd 会传 -NoPause，由批处理自己 pause，避免停两次。
+if (-not $NoPause) {
+    Say ''
+    Write-Host 'Press Enter to close this window...' -ForegroundColor DarkGray
+    try { Read-Host | Out-Null } catch { }
+}
 if ($script:problems.Count -gt 0) { exit 1 }
 exit 0

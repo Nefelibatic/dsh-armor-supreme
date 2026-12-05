@@ -18,7 +18,8 @@ if not exist "%PS%" (
   echo.
   goto END
 )
-powershell -NoProfile -ExecutionPolicy Bypass -File "%PS%" -Uninstall %*
+rem -NoPause: this batch already pauses, do not stop twice
+powershell -NoProfile -ExecutionPolicy Bypass -File "%PS%" -Uninstall -NoPause %*
 set RC=%ERRORLEVEL%
 echo.
 if "%RC%"=="0" (

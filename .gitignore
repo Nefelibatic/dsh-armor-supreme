@@ -34,3 +34,5 @@ _dbg.mjs
 eval/mx/
 _keys.json
 *.keys.json
+uninstall.log
+tools/uninstall.log

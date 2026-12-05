@@ -109,6 +109,80 @@ try {
     if (Test-Path -LiteralPath $root3) { Remove-Item -LiteralPath $root3 -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
+# ---------------------------------------------------------------- 默认路径（用户实测崩溃）
+Write-Host ''
+Write-Host 'D. 默认路径：不传 -DshHome / -ProfileDir，自动探测多个 profile 不得崩' -ForegroundColor Cyan
+$root4 = Join-Path ([IO.Path]::GetTempPath()) ('armor-t22d-' + [guid]::NewGuid().ToString('N'))
+$saveApp = $env:APPDATA; $saveLoc = $env:LOCALAPPDATA; $saveUser = $env:USERPROFILE
+$saveHome = $env:DSH_HOME; $saveHarness = $env:DSH_HARNESS_HOME; $saveProf = $env:DSH_PROFILE_DIR
+try {
+    foreach ($n in @('web', 'desktop')) {
+        $d = Join-Path $root4 ('dsh-desktop\harness\profiles\' + $n)
+        New-Item -ItemType Directory -Path $d -Force | Out-Null
+        '{"name":"probe","dependencies":{},"dsh":{"profile":{"bundles":[]}}}' |
+            Set-Content -LiteralPath (Join-Path $d 'package.json') -Encoding ASCII
+    }
+    $env:APPDATA = $root4
+    $env:LOCALAPPDATA = $root4
+    $env:USERPROFILE = $root4
+    Remove-Item Env:DSH_HOME -ErrorAction SilentlyContinue
+    Remove-Item Env:DSH_HARNESS_HOME -ErrorAction SilentlyContinue
+    Remove-Item Env:DSH_PROFILE_DIR -ErrorAction SilentlyContinue
+
+    $out4 = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $impl -Diagnose -NoPause 2>&1 | Out-String
+    $rc4 = $LASTEXITCODE
+    ok 'd1 退出码 0（不再中途崩在自动探测）' ($rc4 -eq 0) ("rc=" + $rc4)
+    ok 'd2 无 SwitchParameter 类型转换错误' (-not ($out4 -match 'SwitchParameter'))
+    ok 'd3 自动探测给出 picked:' ($out4 -match 'picked:')
+    ok 'd4 打印 home candidate' ($out4 -match 'home candidate:')
+    ok 'd5 多候选时提示 -AllProfiles' ($out4 -match 'AllProfiles')
+    ok 'd6 诊断只读：临时 profile 下没有 node_modules' (-not (Test-Path -LiteralPath (Join-Path $root4 'dsh-desktop\harness\profiles\web\node_modules')))
+    ok 'd7 未传 -Port 时端口来源不能是 explicit -Port（$port/$Port 同名覆盖回归）' (-not ($out4 -match 'port source: explicit -Port'))
+} finally {
+    $env:APPDATA = $saveApp; $env:LOCALAPPDATA = $saveLoc; $env:USERPROFILE = $saveUser
+    if ($saveHome) { $env:DSH_HOME = $saveHome }
+    if ($saveHarness) { $env:DSH_HARNESS_HOME = $saveHarness }
+    if ($saveProf) { $env:DSH_PROFILE_DIR = $saveProf }
+    if (Test-Path -LiteralPath $root4) { Remove-Item -LiteralPath $root4 -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+# ---------------------------------------------------------------- -Diagnose 必须只读
+Write-Host ''
+Write-Host 'E. -Diagnose 与 -AllProfiles 同时给，仍然只读（不能顺手装到每个 profile）' -ForegroundColor Cyan
+$root5 = Join-Path ([IO.Path]::GetTempPath()) ('armor-t22e-' + [guid]::NewGuid().ToString('N'))
+$saveApp = $env:APPDATA; $saveLoc = $env:LOCALAPPDATA; $saveUser = $env:USERPROFILE
+$saveHome = $env:DSH_HOME; $saveHarness = $env:DSH_HARNESS_HOME; $saveProf = $env:DSH_PROFILE_DIR
+try {
+    foreach ($n in @('web', 'desktop')) {
+        $d = Join-Path $root5 ('dsh-desktop\harness\profiles\' + $n)
+        New-Item -ItemType Directory -Path $d -Force | Out-Null
+        '{"name":"probe","dependencies":{},"dsh":{"profile":{"bundles":[]}}}' |
+            Set-Content -LiteralPath (Join-Path $d 'package.json') -Encoding ASCII
+    }
+    $env:APPDATA = $root5
+    $env:LOCALAPPDATA = $root5
+    $env:USERPROFILE = $root5
+    Remove-Item Env:DSH_HOME -ErrorAction SilentlyContinue
+    Remove-Item Env:DSH_HARNESS_HOME -ErrorAction SilentlyContinue
+    Remove-Item Env:DSH_PROFILE_DIR -ErrorAction SilentlyContinue
+
+    $out5 = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $impl -Diagnose -AllProfiles -NoPause 2>&1 | Out-String
+    $rc5 = $LASTEXITCODE
+    $w = Join-Path $root5 'dsh-desktop\harness\profiles\web'
+    $d5 = Join-Path $root5 'dsh-desktop\harness\profiles\desktop'
+    ok 'e1 退出码 0' ($rc5 -eq 0) ("rc=" + $rc5)
+    ok 'e2 web 下没有 node_modules' (-not (Test-Path -LiteralPath (Join-Path $w 'node_modules')))
+    ok 'e3 desktop 下没有 node_modules' (-not (Test-Path -LiteralPath (Join-Path $d5 'node_modules')))
+    ok 'e4 web 的 package.json 没被写依赖' (-not ((Get-Content -LiteralPath (Join-Path $w 'package.json') -Raw) -match 'dsh-armor-supreme'))
+    ok 'e5 desktop 的 package.json 没被写依赖' (-not ((Get-Content -LiteralPath (Join-Path $d5 'package.json') -Raw) -match 'dsh-armor-supreme'))
+} finally {
+    $env:APPDATA = $saveApp; $env:LOCALAPPDATA = $saveLoc; $env:USERPROFILE = $saveUser
+    if ($saveHome) { $env:DSH_HOME = $saveHome }
+    if ($saveHarness) { $env:DSH_HARNESS_HOME = $saveHarness }
+    if ($saveProf) { $env:DSH_PROFILE_DIR = $saveProf }
+    if (Test-Path -LiteralPath $root5) { Remove-Item -LiteralPath $root5 -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
 Write-Host ''
 Write-Host ("T22: " + $pass + " pass, " + $fail + " fail") -ForegroundColor $(if ($fail -eq 0) { 'Green' } else { 'Red' })
 if ($fail -gt 0) { exit 1 }

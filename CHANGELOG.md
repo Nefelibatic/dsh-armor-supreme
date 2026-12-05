@@ -10,6 +10,30 @@
 
 ---
 
+## [2.10.1] — 2026-12-05
+
+一句话：**默认安装路径整条崩了**，而且没人发现，因为自检里没有一条用例走过它。
+
+### 修复
+
+| # | 症状 | 真因 | 修法 |
+| --- | --- | --- | --- |
+| 1 | 双击 `install.cmd` 报 `无法将值 "System.Object[]" 转换为类型 "System.Management.Automation.SwitchParameter"`，装到一半退出 | PowerShell 变量名大小写不敏感：局部数组 `$allProfiles` 与参数 `[switch]$AllProfiles` 是同一个变量 | 局部数组改名 `$profileList` |
+| 2 | 「自动找活端口」从来没执行过，永远报 `port 43129 not listening`、活体验证被跳过 | 同上：`$port = 43129` 覆盖了参数 `[int]$Port`，于是 `if ($Port -gt 0)` 恒真 | 赋值前先抄走 `$portFromParam`，判断改用它 |
+| 3 | 端口探测到了活端口，仍然报「没在监听」并跳过验证 | `$listenPid` 在端口定案**之前**算的（按 43129 算，0） | 端口定案后重算 `$listenPid` |
+| 4 | `install.cmd -Diagnose -AllProfiles` 竟然真的往每个 profile 装了一遍 | 那个分支没排除 `-Diagnose` | 加 `-not $Diagnose`；并转发 `-Uninstall` / `-Purge`，否则 `-AllProfiles -Uninstall` 会变成安装 |
+| 5 | 右键「使用 PowerShell 运行」`tools\install.ps1` 窗口一闪就没 | 收尾是 `if (-not $NoPause) { }`，空语句 | 真的 `Read-Host` 停一下；`install.cmd` / `uninstall.cmd` 改为传 `-NoPause`，避免停两次 |
+| 6 | 卸载报错后让你去看 `uninstall.log`，那个文件不存在 | transcript 写在 `tools\` 下，命令行打印的是包根目录 | 统一写包根目录 |
+| 7 | 对没有 `package.json` 的目录执行 `-Uninstall` 直接抛异常 | `Read-Text` 无守卫 | 先 `Test-Path`，缺了只 warn |
+| 8 | 多用户机器上 `-AllProfiles` 刷一屏 `Access denied` | 会扫到别人的 `AppData` | 加写权限探针，没权限的跳过并 warn |
+| 9 | 新版宿主给所有路由加了进程令牌，`/armor/ui` 返回 401，安装器把它当故障 | 401 被当作「插件没起来」 | 401/403 单独判为「宿主活着但要令牌」，提示从 DSH 侧栏打开面板 |
+
+### 新增回归
+
+`test/_t22.ps1` 从 16 条扩到 **28 条**：新增 D 组（不传 `-DshHome`/`-ProfileDir` 的默认路径不得崩、不得把端口来源说成 `explicit -Port`）与 E 组（`-Diagnose -AllProfiles` 必须只读）。这次的 9 个 bug 里有 3 个正是「自检没走过默认路径」造成的，D 组就是补这个洞。
+
+合计 **脚本 436 + 安装器 28 = 464 条断言**。
+
 ## [2.10.0] — 2026-12-05
 
 ### 为什么

@@ -11,7 +11,8 @@ if not exist "%PS%" (
   pause
   exit /b 1
 )
-powershell -NoProfile -ExecutionPolicy Bypass -File "%PS%" %*
+rem -NoPause: this batch already pauses, do not stop twice
+powershell -NoProfile -ExecutionPolicy Bypass -File "%PS%" -NoPause %*
 set RC=%ERRORLEVEL%
 echo.
 if "%RC%"=="0" (
