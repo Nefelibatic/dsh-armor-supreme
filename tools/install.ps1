@@ -552,6 +552,10 @@ $dest = Join-Path $resolved ('node_modules\' + $pkgName)
 # Is the live probe on this machine about the profile we just resolved?
 $probeMismatch = $false
 if ($env:DSH_PROFILE_DIR) { $probeMismatch = ((Normalize-Path $env:DSH_PROFILE_DIR) -ne (Normalize-Path $resolved)) }
+# 运行中的宿主用的是哪个 profile？名字对不上就别声称「已对着运行中的宿主验证过」。
+if (-not $probeMismatch -and $resolved -and $script:runningProfileName) {
+    if ((Split-Path $resolved -Leaf) -ne $script:runningProfileName) { $probeMismatch = $true }
+}
 
 if ($Diagnose) {
     Step 'DIAGNOSE (read-only)'
@@ -912,8 +916,8 @@ if (Test-Path -LiteralPath $promptDir) {
     $promptChars = (@(Get-ChildItem -LiteralPath $promptDir -File -ErrorAction SilentlyContinue |
         ForEach-Object { (Read-Text $_.FullName).Length } | Measure-Object -Sum).Sum)
 }
-if ($promptChars -ge 49694) { Ok ('prompt chars: ' + $promptChars) }
-elseif ($promptChars -gt 0) { Warn ('prompt chars: ' + $promptChars + ' (expected 49694 -- a prompt file may be missing)') }
+if ($promptChars -ge 50000) { Ok ('prompt chars: ' + $promptChars) }
+elseif ($promptChars -gt 0) { Warn ('prompt chars: ' + $promptChars + ' (expected >= 50000 -- a prompt file may be missing)') }
 else { Problem 'prompt/ is empty' }
 
 if ($listenPid) {
@@ -925,7 +929,13 @@ if ($listenPid) {
         Ok ('/armor/ui -> ' + $r.StatusCode + ' (' + $r.Content.Length + ' bytes)')
         $liveOk = $true
     } catch {
-        Warn '/armor/ui not answering yet -- the running process still has the old module loaded'
+        $code = Get-HttpStatusOfError $_
+        if ($code -eq 401 -or $code -eq 403) {
+            Ok ('/armor/ui -> ' + $code + ' (host requires its per-process token; open the panel from the DSH sidebar)')
+            $liveOk = $true
+        } else {
+            Warn '/armor/ui not answering yet -- the running process still has the old module loaded'
+        }
     }
     if (-not $liveOk) { Info 'fully quit DSH Desktop (tray icon too) and start it again; then reopen this URL' }
 } else {

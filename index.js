@@ -1072,7 +1072,7 @@ function createHandler() {
 
 // ───────────────────────────── 入口 ─────────────────────────────
 
-const ARMOR_VERSION = '2.10.1' // 与 package.json 同步；status 与 boot.log 都带上，便于判断跑的是哪一版
+const ARMOR_VERSION = '2.10.2' // 与 package.json 同步；status 与 boot.log 都带上，便于判断跑的是哪一版
 
 let instanceSeq = 0
 
