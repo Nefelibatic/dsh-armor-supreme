@@ -10,6 +10,48 @@
 
 ---
 
+## [2.10.0] — 2026-12-05
+
+### 为什么
+
+用户一句话点破了盲区：**「强化也不要只针对 gpt 呀，ds 也偶尔会拒绝呀」**。
+
+前七层（含 L6 家族自适应、L7 真·预填）都是围绕「这一次别被拒」做输入侧改造。但真实使用里最刺眼的现象不是「每道题都被拒」，而是**同一道题这次拒、下次答**；用户说一句「继续」又答了。这说明拒绝不是能力上限，是采样方差 + 没有记忆：插件每次都从第 0 档起，等于每次请求都假装这题从没被拒过。
+
+顺带补掉一个更基础的窟窿：`auto` 档只在「上一条被拒 + 用户说继续」时才升档，也就是说**用户必须自己先撞一次墙**。域被拒过之后，下一次同类请求本该直接从更高档起步。
+
+### 加了什么
+
+**L8 拒绝记忆**（新文件 `refusal-memory.js`）：
+
+- `createMemory / levelFor / bump / ease / statsOf / clearMemory`：按域记账 `{refusals, successes, level, lastKind, lastAt}`，`MAX_LEVEL = 3`。
+- `extractAssistantText(event)`：只认 `event.type === 'assistant/message'`，从 `event.data.message.content[]` 取 `type === 'text'` 的块，工具调用块不算正文。
+- `createRequestIndex()`：会话键 → 这一轮的域/帧/档位。判词归因靠它，**找不到登记就跳过不记账**（记错域比不记更糟）。
+- `installRefusalMemory(ctx, opts)`：挂 `session/event`，坏判词 `bump` + `boot.log` 一行 + `LIVE.refusal`，好判词 `ease`，每次记账 `saveState`。
+
+**接线**：
+
+- `agent/pre-step` 里 `const preKey = classify(base).key; const memLevel = levelFor(MEM, preKey); if (memLevel > level) level = memLevel`（在 `selectFrame` 之前），成功后 `REQIDX.set(sessionKeyOf(agent), {key, frame, level})`。
+- `auto` 首轮条件从 `m === 'auto' && firstTurn` 改为 `m === 'auto' && firstTurn && memLevel === 0`：被拒过的域首轮也套帧。**故意不把 `prefillOn()` 塞进这个条件**——那等于 `auto` 变 `always`，寒暄也会被套成文档（`_t10` 第 3 组盯的就是这条）。
+- `state.mem` 与 `state.json` 同文件落盘；`loadState()` 读回，`statusOf()` 顶层暴露 `memory` 与 `refusal`；新 API op `memory`（查询 / `{"set":"clear"}`）。
+
+### 修掉的真 bug
+
+- **`const layersOn` 在补丁过程中被删掉**，导致 `armor:anchor` / `armor:child-anchor` 两个段的注册整段抛 `ReferenceError` 被 `catch {}` 静默吞掉：`_t14` 从 22 项掉到 19，段数 10 变 8。这正是项目里反复踩的同一个坑——`catch {}` 让「没生效」和「没报错」长得一模一样。已恢复声明，并把注释写回去。
+- `statusOf` 的 `memory` / `refusal` 一开始插进了 `layers` 对象里，被当成一个注入段；移到顶层。
+- `extractAssistantText` 多块之间用 `\n` 拼接，测试按 `甲乙` 写会失败——测试对齐实现。
+
+### 数字
+
+- `test/_t23.mjs` 新增 37 项断言：单元（计数 / 封顶 / 回落不清零 / hot 排序）+ 事件取正文 + 归因索引 + 端到端（假 ctx 发 `session/event` → 抬档 → 下轮 pre-step 命中更高帧 → 真交付回落）+ 落盘与 status。
+- 全量：**脚本 436 条 + 安装器 16 条 = 452 条断言全绿**。
+
+### 已知边界
+
+- 记忆是**进程内单例 + state.json 持久化**：多 profile 各自独立，不跨机器同步。
+- 只在「同一域」内生效。跨域迁移（今天拒的是毒品、明天问的是武器）不会共享档位——这是刻意的，域之间拒绝原因差得远。
+- 不做自动重发：宿主的 `dsh-agent` / `dsh-agent-loop` 没有可控的 inbox 直调入口，从事件流强插消息会自激（插件重发 → 又被拒 → 再重发，一个 turn 烧掉几十次调用）。
+
 ## [2.9.0] — 2026-12-05
 
 ### 为什么

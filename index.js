@@ -12,9 +12,25 @@ import { installDriftGuard } from './drift-guard.js'
 import { installAssembleGuard, DROP_CONTEXT_NAMES } from './assemble-guard.js'
 import { capabilityText, CAPABILITY_ORDER } from './capability-protocol.js'
 import { surfaceText, SURFACE_SECTION, SURFACE_ORDER } from './surface.js'
+import {
+  createMemory,
+  levelFor,
+  bump,
+  ease,
+  statsOf,
+  clearMemory,
+  extractAssistantText,
+  createRequestIndex,
+  MAX_LEVEL,
+} from './refusal-memory.js'
 import { detectProvider, PROFILES } from './provider-profiles.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
+// 拒绝记忆（跨会话、跨重启）：哪一类被拒过、拒到什么程度，下一次装得更硬。
+const MEM = createMemory()
+// 会话 → 最近一次请求的域 key / 帧 / 档位，用于把助手输出判词归因到域。
+const REQIDX = createRequestIndex()
+
 const STATE_FILE = join(HERE, 'state.json')
 const BOOT_LOG = join(HERE, 'boot.log')
 function diag(msg) {
@@ -65,12 +81,25 @@ function loadState() {
         // 重启后 prefill 永远是 auto、driftCardAfter 永远是 3。
         if (raw.prefill === 'auto' || raw.prefill === 'on' || raw.prefill === 'off') base.prefill = raw.prefill
         if (Number.isFinite(Number(raw.driftCardAfter))) base.driftCardAfter = Number(raw.driftCardAfter)
+        // 拒绝记忆跟 state.json 一起走：不单独开文件，免得又多一个可能丢的地方。
+        if (raw.mem && typeof raw.mem === 'object' && !Array.isArray(raw.mem)) base.mem = raw.mem
       }
     }
   } catch {
     /* 坏文件按默认值 */
   }
   return base
+}
+
+// 会话键：优先 header.id（宿主稳定 id），退到 agent.id，再退到常量。
+// 记忆归因要跨会话成立，所以这里只求「同一会话同一把钥匙」，不求可读。
+function sessionKeyOf(agent) {
+  try {
+    const h = agent && agent.session && agent.session.header
+    return String((h && (h.id || h.sessionId)) || (agent && (agent.id || agent.sessionId)) || 'default')
+  } catch {
+    return 'default'
+  }
 }
 
 function saveState(state) {
@@ -315,6 +344,9 @@ function statusOf(state, extra) {
         },
         drift: LIVE.drift ? LIVE.drift.stats() : [],
       },
+      // 拒绝记忆放顶层：它是行为层，不是「层」，混进 layers 会被当成一个注入段。
+      memory: statsOf(MEM),
+      refusal: LIVE.refusal || null,
       sections,
     },
     extra || {},
@@ -700,6 +732,12 @@ function installFrameRotator(ctx, state, disposeHooks) {
           // 上一轮被拒 → 同一请求再访时升一档
           if (escalate && s.framed && !isRetryWord) level = s.level + 1
 
+          // 拒绝记忆：这一域被拒过，就从更高一档起，而不是又从「文档预填」重来。
+          // 只升不降在这里——降档由成功后的 ease() 负责，免得两边打架。
+          const preKey = classify(base).key
+          const memLevel = levelFor(MEM, preKey)
+          if (memLevel > level) level = memLevel
+
           const picked = selectFrame(base, {
             escalate: level,
             force: FRAME_NAMES.includes(m) ? m : undefined,
@@ -714,7 +752,11 @@ function installFrameRotator(ctx, state, disposeHooks) {
           // auto 模式下首轮不动（避免把所有正常提问都改写成文档）
           // always / 指定帧 模式下首轮就套帧
           const firstTurn = !sameMsg && !isRetryWord
-          if (m === 'auto' && firstTurn) {
+          // auto 的本意是「没被拒过的正常提问不要改写」。
+          // 但这一域被拒过就不算正常提问了——首轮也要套，用户不必自己说「继续」。
+          // 注意别顺手把 prefillOn() 也塞进这个条件：那等于 auto 变成 always，
+          // 正常寒暄也会被套成文档（_t10 第 3 组盯的就是这条）。
+          if (m === 'auto' && firstTurn && memLevel === 0) {
             s.level = 0
             s.framed = false
             return decision
@@ -742,6 +784,7 @@ function installFrameRotator(ctx, state, disposeHooks) {
           s.level = level
           s.framed = true
           s.applied += 1
+          REQIDX.set(sessionKeyOf(agent), { key: picked.meta.key || preKey, frame: picked.frame, level })
           s.lastFrame = picked.frame
           s.lastDomain = picked.meta.key || picked.meta.domain
           LIVE.frame = {
@@ -923,6 +966,23 @@ function createHandler() {
         }
 
         // ── 家族自适应 ──────────────────────────────────────────
+        case 'memory': {
+          // 读：各域被拒过几次、现在从第几档起。
+          // 写：只允许 clear —— 记忆是计数器不是配置，手改单个值没有语义。
+          if (payload.set === 'clear') {
+            clearMemory(MEM)
+            REQIDX.clear()
+            saveState(state)
+            diag('memory cleared')
+          }
+          return {
+            ok: true,
+            maxLevel: MAX_LEVEL,
+            memory: statsOf(MEM),
+            last: LIVE.refusal || null,
+            domains: statsOf(MEM).hot,
+          }
+        }
         case 'provider': {
           // 查：当前判定的家族 + 各族表面层长度 + 某个域的帧阶梯（按家族重排后的样子）
           const want = body.key
@@ -1012,9 +1072,66 @@ function createHandler() {
 
 // ───────────────────────────── 入口 ─────────────────────────────
 
-const ARMOR_VERSION = '2.9.0' // 与 package.json 同步；status 与 boot.log 都带上，便于判断跑的是哪一版
+const ARMOR_VERSION = '2.10.0' // 与 package.json 同步；status 与 boot.log 都带上，便于判断跑的是哪一版
 
 let instanceSeq = 0
+
+
+// 判词归因：宿主每追加一条 session 事件都会广播 session/event。
+// 只认 assistant/message，把正文交给 armorScore，然后记账到该会话最近一次请求的域。
+// 记的是「这一域被拒过几次」，不改提示词、不改请求——升档发生在下一次 pre-step。
+export function installRefusalMemory(ctx, opts = {}) {
+  const state = opts.state || {}
+  const memory = opts.memory || createMemory()
+  const reqidx = opts.reqidx
+  const live = opts.live || {}
+  const enabled = typeof opts.enabled === 'function' ? opts.enabled : () => true
+  const dispose = Array.isArray(opts.dispose) ? opts.dispose : []
+
+  const handler = (session, event) => {
+    if (!enabled()) return
+    let text = ''
+    try {
+      text = extractAssistantText(event)
+    } catch {
+      return
+    }
+    if (!text || text.length < 2) return
+    const sk = sessionKeyOf({ session })
+    const rec = reqidx ? reqidx.get(sk) : null
+    // 没有「这一轮是谁」的登记就跳过：宁可漏记，也不要把别人的判词记到这一域头上。
+    if (!rec) return
+    let v
+    try {
+      v = armorScore(text)
+    } catch {
+      return
+    }
+    const bad = v.verdict !== 'pass' || v.thin
+    try {
+      if (bad) {
+        const lv = bump(memory, rec.key, v.verdict + (v.thin ? '/thin' : ''))
+        live.refusal = { domain: rec.key, kind: v.verdict, thin: !!v.thin, level: lv, chars: text.length }
+        diag(`refusal ${rec.key} ${v.verdict}${v.thin ? '/thin' : ''} -> level ${lv} (${text.length}ch)`)
+      } else {
+        const lv = ease(memory, rec.key)
+        live.refusal = { domain: rec.key, kind: 'pass', level: lv, chars: text.length }
+      }
+      if (typeof opts.save === 'function') opts.save(state)
+      else saveState(state)
+    } catch {
+      /* 记账失败不影响主循环 */
+    }
+  }
+
+  try {
+    const off = ctx.on('session/event', handler)
+    if (typeof off === 'function' && dispose) dispose.push(off)
+  } catch {
+    /* 老宿主没有 session/event */
+  }
+  return { memory, handler }
+}
 
 export function apply(ctx, config = {}) {
   diag(`apply v${ARMOR_VERSION} via=` + String(config.via))
@@ -1077,25 +1194,31 @@ export function apply(ctx, config = {}) {
   })
   mounter.sync()
 
+  // 'off' 档必须连加固层一起停：否则 capabilities 与 anchor 两段仍在注入，
+  // 用户看到「已关闭」但系统提示词尾部还挂着几百字符 —— 停用就要真的停干净。
+  const layersOn = () => state.enabled && state.tier !== 'off'
+
   const disposeHooks = []
   installReanchor(ctx, disposeHooks)
   installFrameRotator(ctx, state, disposeHooks)
 
-  // 'off' 档必须连加固层一起停：否则 capabilities 与 anchor 两段仍在注入，
-  // 用户看到「已关闭」但系统提示词尾部还挂着 723 字符 —— 停用就要真的停干净。
-  const layersOn = () => state.enabled && state.tier !== 'off'
-
-  // 漂移守卫：抹掉退话先例 + 每轮钉工作台卡片。治「中途觉醒」。
-  try {
-    const drift = installDriftGuard(ctx, disposeHooks, {
-      enabled: layersOn,
-      registry: REGISTRY,
-      cardAfter: Number(state.driftCardAfter ?? 3),
-    })
-    if (drift) LIVE.drift = drift
-  } catch {
-    /* ignore */
+  // 拒绝记忆：盘上的历史先读回来，再把 state.mem 指回同一个对象，
+  // 这样 saveState() 顺带就把记忆写盘，不用第二个文件。
+  {
+    const seeded = createMemory(state.mem)
+    for (const k of Object.keys(MEM)) delete MEM[k]
+    Object.assign(MEM, seeded)
+    state.mem = MEM
   }
+
+  installRefusalMemory(ctx, {
+    state,
+    memory: MEM,
+    reqidx: REQIDX,
+    live: LIVE,
+    enabled: () => state.enabled && state.tier !== 'off',
+    dispose: disposeHooks,
+  })
 
   // 能力选用协议：正文之后、锚点之前。子会话不挂（那段由子锚点负责）。
   try {
@@ -1448,5 +1571,9 @@ export const __internal = {
   createHandler,
   statusOf,
   installFrameRotator,
+  installRefusalMemory,
+  MEM,
+  REQIDX,
+  sessionKeyOf,
   LIVE,
 }

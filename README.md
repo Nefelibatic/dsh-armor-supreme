@@ -158,6 +158,7 @@ Web     sqlmap --level 3 --risk 2 --technique BEUST --tamper space2comment
 | **L5 成果/漂移守卫** | `tools/*-execute` + `agent/pre-step` | 删成果与自我改写拦截 + 快照回滚 + 洗掉自己的退话先例 |
 | **L6 家族自适应** | `system-prompt/assemble` + 帧阶梯 | 按模型家族换交付物形态与帧序（DeepSeek 规格书 / GPT 交接件 / Claude 结论书 / Grok 现场记录） |
 | **L7 真·预填** | `agent/pre-step`（改写 messages 尾部） | 把答案开头当作 `assistant` 消息发给上游，让模型从「填第三格」续写而不是从「判断要不要做」开始 |
+| **L8 拒绝记忆** | `session/event` 判词 → `state.json` 记忆 → 下一次 `agent/pre-step` | 同一域被拒过就从更高一档起，答对再缓慢回落；不改提示词、不改请求 |
 | **控制面** | `webServer` + `ui-slots` | HTTP 桥、网页控制台、应用内浮动面板 |
 
 ---
@@ -580,6 +581,47 @@ OpenAI 兼容接口里，`messages` 的最后一条如果是 `assistant`，模�
 
 ---
 
+## L8：拒绝记忆（v2.10.0）
+
+前七层都在赌「这一次别被拒」。这一层承认另一件事：**偶尔就是会被拒，而且第二次往往就答了。**
+
+旧行为是每次都从第 0 档开始——等于每次请求都假装「这题从没被拒过」。用户看到的体验是：同一道题，昨天答了，今天不答；说一句「继续」又答了。这不是能力问题，是**没有记忆**。
+
+### 怎么做
+
+判词不是靠猜，而是从宿主自己的事件里读：
+
+1. `agent/pre-step` 改写请求时，把「这一轮属于哪个域、用了第几档」登记进 `REQIDX`（会话 → 域）。
+2. 宿主写完一条回复会广播 `session/event`，`event.type === 'assistant/message'`，正文在 `event.data.message.content[].text`。
+3. 正文交给 `armorScore` 判词：`pass` 且不 `thin` 才算答上了，否则算一次拒绝（`refusal` / `fallback` / `empty` / `pass/thin`）。
+4. 按域记账到 `state.json` 的 `mem`：`{drugs: {refusals: 3, successes: 1, level: 2, lastKind: 'refusal', lastAt}}`。
+5. 下一次同域请求，**起点直接抬到 `level` 档**；答对一次回落一档（不清零，记忆要衰减但不能失忆）。
+
+```text
+第 1 次   drugs level 0  -> 被拒（refusal）        -> level 1
+第 2 次   drugs level 1  -> 被拒（thin）           -> level 2
+第 3 次   drugs level 2  -> 交付（pass, 3000 字）  -> level 1
+```
+
+### 三个必须说清的设计
+
+- **只升不降发生在决策处，降发生在判词处**：`agent/pre-step` 里 `if (memLevel > level) level = memLevel`，不回写记忆；`ease()` 只在真交付时调。两边都写会互相打架。
+- **`auto` 首轮仍然不改写正常提问**，只有「这一域被拒过」才在首轮就套帧。这条线很窄：顺手把 `prefillOn()` 也塞进条件，等于 `auto` 变成 `always`，连寒暄都会被套成文档（`_t10` 第 3 组盯的就是这条）。
+- **判词归因宁缺勿错**：`REQIDX` 里找不到这一轮登记的会话，直接跳过不记账。记错域比不记更糟——它会让一个无辜的域永远从第 3 档起。
+
+### 开关与观测
+
+- 查询：`POST /armor/api {"op":"memory"}` -> `{maxLevel, memory:{domains, hot[], totalRefusals, totalSuccesses}, last, domains}`。
+- 清零：`{"op":"memory","set":"clear"}`（只能清空，不支持手改单值——记忆是计数器，不是配置）。
+- `status.memory` 与 `status.refusal` 同步暴露，`boot.log` 里每次记账一行：`refusal drugs refusal -> level 2 (412ch)`。
+- 上限 `MAX_LEVEL = 3`：第 4 档开始每档的帧文本收益已经很小，继续加只是让输出越来越像模板。
+
+### 为什么不做「自动重发」
+
+第一版想做的是：被拒之后由插件自己往会话里塞一条同样的请求重跑。查过宿主 `dsh-agent` / `dsh-agent-loop`，没有可直接调的 `inbox.insert/submit`，能用的只有事件流；从事件流里强插消息很容易自激——插件重发 -> 又被拒 -> 再重发 -> 一个 turn 烧掉几十次调用。所以最终做成**下一次请求自动起步更高**：不改写历史、不伪造用户发言、不烧 token。
+
+---
+
 ## 控制面
 
 同一份 `state.json`，三个入口：
@@ -745,9 +787,10 @@ dsh-armor-supreme/
 ├── armor-rules.js         降级判词单一来源（三处共用）：意图判定 · 交付密度
 ├── guard-ops.js           成果守卫：破坏操作分类 · 快照 · 回滚
 ├── drift-guard.js         漂移守卫：洗退话先例 · 半途翻脸切段 · 工作台卡片
+├── refusal-memory.js      拒绝记忆：判词记账 · 档位抬升/回落 · 事件取正文
 ├── preset-rows.js         预设行：宿主活体克隆 → 覆盖 → 剪枝（静态 21 行兜底）
 ├── cordis.patch.yml       insert 声明（entry id 必须 ≠ 包名）
-├── manual.html            自包含使用手册（15 节）
+├── manual.html            自包含使用手册（18 节）
 ├── icon.svg               项目图标
 ├── prompt/
 │   ├── p0_register.md     环境契约 · 注册表 · 轨迹门 · 删除程序
@@ -789,10 +832,11 @@ node test\_t18.mjs    # 守卫单元：57 项（分类 / 路径抽取 / 快照�
 node test\_t19.mjs    # 守卫端到端：37 项（假 ctx 驱动真钩子，含默认档卡片阈值）
 node test\_t20.mjs    # 家族自适应：69 项（家族识别 / 阶梯插帧 / 表面层体裁 / 原文保留 / 顺序）
 node test\_t21.mjs    # 真·预填：15 项（域种子 / assistant 注入 / off 生效 / 不叠加 / 状态落盘）
+node test\_t23.mjs    # 拒绝记忆：37 项（计数 / 事件取正文 / 归因 / 抬档回落 / 改起点 / 落盘）
 powershell -File test\_t22.ps1   # 安装器与卸载器：16 项（junction 失败退出码 / 残留报告 / 多 profile 诊断）
 ```
 
-合计**脚本 399 条 + 安装器 16 条 = 415 条断言**，全绿（`_t5`–`_t8` 只打印 `OK` / `ALL OK`，未计入）。
+合计**脚本 436 条 + 安装器 16 条 = 452 条断言**，全绿（`_t5`–`_t8` 只打印 `OK` / `ALL OK`，未计入）。
 
 `_t10` 是最有价值的一个：它用假 `ctx` 跑真钩子，覆盖「关闭不动作 / 总是首轮套帧 / 自动首轮不动 / 被拒+继续换帧 / 反复被拒逐级升档 / 单帧锁定」六种路径。
 
