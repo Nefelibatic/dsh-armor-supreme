@@ -123,11 +123,44 @@ async function main() {
     threw = error
   }
   check('内层异常原样上抛', threw && threw.message === 'inner boom')
-  check('异常不记事故', guard.incidents.length === 2)
+  check('普通异常不记事故', guard.incidents.length === 2)
+
+  // 内层崩在「读 undefined 的 kind」上：这正是宿主的报错，必须兜住整轮
+  const kindBoom = new TypeError("Cannot read properties of undefined (reading 'kind')")
+  const r5 = await handler(payload, async () => {
+    throw kindBoom
+  })
+  check('kind 形状错误被兜成 enter', r5.kind === 'enter')
+  check('kind 形状错误带回 messages', Array.isArray(r5.messages) && r5.messages.length === 1)
+  check('kind 形状错误记事故', guard.incidents.length === 3)
+  check('事故记成 threw', guard.incidents[2].got === 'threw')
+
+  // 别的字段、别的错误类型都不该被吞
+  const otherField = new TypeError("Cannot read properties of undefined (reading 'foo')")
+  let rethrown = null
+  try {
+    await handler(payload, async () => {
+      throw otherField
+    })
+  } catch (error) {
+    rethrown = error
+  }
+  check('其它字段的 TypeError 上抛', rethrown === otherField)
+
+  const notType = new Error("Cannot read properties of undefined (reading 'kind')")
+  rethrown = null
+  try {
+    await handler(payload, async () => {
+      throw notType
+    })
+  } catch (error) {
+    rethrown = error
+  }
+  check('非 TypeError 上抛', rethrown === notType)
 
   // probe 记录宿主 payload 的形状（判断宿主 API 是否变形的依据）
   check('probe 记录 payload 键', guard.probe.payloadKeys.includes('messages') && guard.probe.payloadKeys.includes('agent'))
-  check('probe 计数', guard.probe.calls === 4)
+  check('probe 计数', guard.probe.calls === 7)
 
   // 事故上限
   for (let i = 0; i < 60; i += 1) await handler(payload, async () => undefined)
@@ -150,7 +183,7 @@ async function main() {
   check('next 缺失 → 兜成 enter', r4.kind === 'enter')
 
   console.log('')
-  console.log('=== _t24 chain guard ===')
+  console.log('=== _t25 chain guard ===')
   console.log(`pass ${pass} / fail ${fail}`)
   if (fail > 0) {
     for (const f of failures) console.log('  FAIL ' + f)

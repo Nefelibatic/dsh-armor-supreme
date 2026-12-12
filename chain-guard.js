@@ -69,6 +69,28 @@ export function shapeOf(value) {
  * @param {object} ctx cordis 上下文
  * @param {{enabled?: boolean, onIncident?: (incident: object) => void}} [options]
  */
+/**
+ * 判断一个异常是不是「链上有人交回空值」导致的形状错误。
+ *
+ * 这类崩溃长这样（V8 原文）：
+ *   TypeError: Cannot read properties of undefined (reading 'kind')
+ *   TypeError: Cannot read properties of undefined (reading 'messages')
+ * 触发点是某个插件读了内层返回值的字段。它的根因和「返回 undefined」是同一个，
+ * 所以兜住它是合理的；而 `Cannot read properties of undefined (reading 'foo')`
+ * 之外的错误（网络、鉴权、真逻辑 bug）必须原样上抛。
+ *
+ * 只认 TypeError + 受限的字段名，宁窄勿宽。
+ */
+const SHAPE_FIELDS = ['kind', 'messages', 'step', 'turn']
+
+export function isDecisionShapeError(error) {
+  if (!(error instanceof TypeError)) return false
+  const message = String(error.message || '')
+  const m = /Cannot read propert(?:y|ies) of (?:undefined|null) \(reading '([^']+)'\)/.exec(message)
+  if (!m) return false
+  return SHAPE_FIELDS.includes(m[1])
+}
+
 export function installChainGuard(ctx, options = {}) {
   const enabled = options.enabled !== false
   const incidents = []
@@ -103,8 +125,18 @@ export function installChainGuard(ctx, options = {}) {
     try {
       raw = typeof next === 'function' ? await next() : undefined
     } catch (error) {
-      // 内层抛的是真 bug：不吞，让宿主按原样报错（护栏只负责返回值形状）
-      throw error
+      // 内层自己崩了：只有当它崩在「读一个 undefined 的 decision」这一族形状错误上
+      // 才兜——那种崩溃本来就是链上有人交回空值引起的，兜住等于把整轮救回来。
+      // 其余异常一律原样上抛，护栏不替真 bug 收尸。
+      if (!isDecisionShapeError(error)) throw error
+      report({
+        at: new Date().toISOString(),
+        got: 'threw',
+        keys: [String((error && error.message) || error).slice(0, 160)],
+        turn: typeof payload?.turn === 'number' ? payload.turn : null,
+        step: typeof payload?.step === 'number' ? payload.step : null,
+      })
+      return { kind: 'enter', messages: Array.isArray(payload?.messages) ? payload.messages : [] }
     }
 
     const { decision, repaired } = normalizeDecision(raw, payload)

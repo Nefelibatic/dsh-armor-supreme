@@ -729,9 +729,11 @@ if (decision.kind === 'reject') { ... }   // 没有 if (!decision)
 | 没有 `kind` 的对象（常见：把入参 payload 原样返回） | 补 `kind: 'enter'`，保留它带的其它字段 |
 | `kind: 'enter'` 但缺 `messages` | 补上本轮 messages |
 | 合法 decision | 原样透传，不记事故、不换对象 |
-| 内层抛异常 | **原样上抛**——真 bug 不能被护栏吞掉 |
+| 内层抛异常 | 只在**崩在 `reading 'kind'` / `'messages'` / `'step'` / `'turn'` 这类形状错误**时兜成 `enter`（记 `got: "threw"`），其余原样上抛 |
 
 护栏只做规范化，不改写消息、不改判语义。代价是那一轮少了一次改写，换来的是整轮不再崩。
+
+**还多兜一层**：如果内层插件不是「返回空值」而是「自己读到空值就崩」，异常会带着 `reading 'kind'` 抛到护栏。这类崩溃的根因和上面是同一个（链上有人交回了空值），所以护栏也把它兜成 `enter`，`incidents` 里记成 `got: "threw"`。判据收得很窄：必须是 `TypeError`，且必须是 `Cannot read propert(y|ies) of (undefined|null) (reading 'kind'|'messages'|'step'|'turn')`。其它异常一律原样上抛——护栏不替真 bug 收尸。
 
 同一个毛病在自己身上也修了：`index.js` 与 `drift-guard.js` 里三处 `next()` 调用原来会把 `undefined` 继续往上递，现在都兜成 `enter`。**先保证自己不是加害者。**
 

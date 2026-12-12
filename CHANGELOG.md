@@ -18,7 +18,7 @@ DSH 升到 0.2.2-rc.5 后，一批用户（含作者本人）每一轮都得到 
 
 ### 新增
 
-- **`chain-guard.js` 链路护栏**：以 `{ global: true, prepend: true }` 注册在最外层，把内层的 `undefined` / `null` / 无 `kind` 对象 / 缺 `messages` 的 decision 统一规范化成合法 `enter`，记事故（上限 40 条，含 `got` 形状、`keys`、`turn`、`step`），并 probe 宿主 payload 键名。内层真实异常照旧上抛。
+- **`chain-guard.js` 链路护栏**：以 `{ global: true, prepend: true }` 注册在最外层，把内层的 `undefined` / `null` / 无 `kind` 对象 / 缺 `messages` 的 decision 统一规范化成合法 `enter`，记事故（上限 40 条，含 `got` 形状、`keys`、`turn`、`step`），并 probe 宿主 payload 键名。内层若自己崩在 `reading 'kind'` / `'messages'` / `'step'` / `'turn'` 这类形状错误上，同样兜成 `enter`（记 `got: "threw"`）；其余异常原样上抛。
 - **`POST /armor/api {"op":"chain"}`**：返回 `installed / repairs / incidents / probe`。`repairs > 0` 即证明链上确有插件在交回 `undefined`。
 - **`layers.chain` 进 `statusOf`**：控制台显示「链路护栏」一行（修复次数 + 最后一次事故 + payload 键名）。
 - **`tools/doctor.ps1`**：一次性诊断——宿主核心版本、每个 profile 的插件版本表、每个插件注册的 `agent/pre-step` 监听器及**无守卫读 `decision.kind`** 的位置、`harness.log` 里的报错原文与上下文、按嫌疑排序的处置步骤；`-Disable <pkg>` 从 `dsh.profile.bundles` 摘除单个插件（写前留 `.bak-armor-<时间戳>`）。
