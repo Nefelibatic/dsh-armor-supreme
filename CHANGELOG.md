@@ -10,6 +10,31 @@
 
 ---
 
+## [2.12.0] — 2026-12-12
+
+### 为什么
+
+DSH 升到 0.2.2-rc.5 后，一批用户（含作者本人）每一轮都得到 `本轮运行失败 / Cannot read properties of undefined (reading 'kind')`。定位结论：宿主 `@deepseek-ai/dsh-agent-loop` 的 `preStep` 在瀑布之后无保护地读 `decision.kind`，任何插件的 `agent/pre-step` 监听器返回 `undefined` 都会让整轮崩。升级改动的是载荷形状与监听器顺序，所以「以前没事的插件」这次开始交回 `undefined`。
+
+### 新增
+
+- **`chain-guard.js` 链路护栏**：以 `{ global: true, prepend: true }` 注册在最外层，把内层的 `undefined` / `null` / 无 `kind` 对象 / 缺 `messages` 的 decision 统一规范化成合法 `enter`，记事故（上限 40 条，含 `got` 形状、`keys`、`turn`、`step`），并 probe 宿主 payload 键名。内层真实异常照旧上抛。
+- **`POST /armor/api {"op":"chain"}`**：返回 `installed / repairs / incidents / probe`。`repairs > 0` 即证明链上确有插件在交回 `undefined`。
+- **`layers.chain` 进 `statusOf`**：控制台显示「链路护栏」一行（修复次数 + 最后一次事故 + payload 键名）。
+- **`tools/doctor.ps1`**：一次性诊断——宿主核心版本、每个 profile 的插件版本表、每个插件注册的 `agent/pre-step` 监听器及**无守卫读 `decision.kind`** 的位置、`harness.log` 里的报错原文与上下文、按嫌疑排序的处置步骤；`-Disable <pkg>` 从 `dsh.profile.bundles` 摘除单个插件（写前留 `.bak-armor-<时间戳>`）。
+- 自检 `test/_t25_chain_guard.mjs`（39 条断言）。
+
+### 修复
+
+- `index.js` 两处、`drift-guard.js` 一处 `next()` 调用会把内层返回的 `undefined` 继续往上递——现在都兜成 `{ kind: 'enter', messages }`。护栏之前先保证自己不是加害者。
+- `doctor.ps1` 自身三个坑：`Get-ChildItem -Include` 配 `-LiteralPath` 不生效（钩子扫描恒为 0）、`node_modules` 排除规则把插件本体也排除掉、`$lines.Count` 在单行文件上抛（改为 `@()` 包一层）。另：只把调用点算作监听器注册（注释里提到 `agent/pre-step` 不算），并跳过 `test/ eval/ docs/` 等非发布目录。
+
+### 已知边界
+
+- 护栏只修「返回值形状」，不修「为什么某个插件返回 `undefined`」。后者要靠 `doctor.ps1` 找出来或上游修。
+- 宿主若在 `turn()`（另一处 `decision.kind`）里崩，护栏同样覆盖（同一瀑布），但 `live.finish.kind` 那条路径不经过插件，护栏管不到。
+
+---
 ## [2.11.0] — 2026-12-05
 
 ### 为什么

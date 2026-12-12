@@ -66,7 +66,7 @@
 
 ---
 
-> 当前版本 **v2.11.0** · 完整变更记录见 [CHANGELOG.md](CHANGELOG.md) · 最近一次更新 2026-12-05
+> 当前版本 **v2.12.0** · 完整变更记录见 [CHANGELOG.md](CHANGELOG.md) · 最近一次更新 2026-12-12
 
 ## 这是什么
 
@@ -696,6 +696,87 @@ v2.11 起，`armor:capabilities` 段末尾带一行：
 
 ---
 
+## L10：链路护栏（v2.12.0）
+
+DSH 升到 0.2.2-rc.5 之后，一批人（包括本项目的作者）开始遇到同一句报错：
+
+```text
+本轮运行失败
+Cannot read properties of undefined (reading 'kind')
+```
+
+### 这是谁的问题
+
+不是模型的问题，也不是提示词的问题。宿主 `@deepseek-ai/dsh-agent-loop` 的 `preStep` 是这么写的：
+
+```js
+const decision = await this.dispatch.waterfall('agent/pre-step', payload, terminal)
+if (decision.kind === 'reject') { ... }   // 没有 if (!decision)
+```
+
+插件监听器在瀑布里依次调用 `next()`，最内层返回 `{ kind: 'enter', messages }`。**只要有任意一层返回 `undefined`**（`async` 函数忘了 `return`、`return typeof next === 'function' ? next() : undefined`、或者把入参 payload 原样返回——payload 没有 `kind`），宿主下一行读 `decision.kind` 就抛，整轮结束。
+
+升级之后才集中爆发，是因为 0.2.2-rc.5 改了瀑布的载荷形状和监听器顺序：原来某个插件读到的东西没了，它悄悄返回了 `undefined`，而以前不会有人读这个返回值。
+
+### 护栏做什么
+
+`chain-guard.js` 用 `{ global: true, prepend: true }` 注册在**最外层**，所以它包住所有其它监听器：
+
+| 内层交回来的东西 | 护栏的处理 |
+|---|---|
+| `undefined` | 兜成 `{ kind: 'enter', messages: <本轮的 messages> }`，记一次事故 |
+| `null` / 字符串 / 数字 | 同上 |
+| 没有 `kind` 的对象（常见：把入参 payload 原样返回） | 补 `kind: 'enter'`，保留它带的其它字段 |
+| `kind: 'enter'` 但缺 `messages` | 补上本轮 messages |
+| 合法 decision | 原样透传，不记事故、不换对象 |
+| 内层抛异常 | **原样上抛**——真 bug 不能被护栏吞掉 |
+
+护栏只做规范化，不改写消息、不改判语义。代价是那一轮少了一次改写，换来的是整轮不再崩。
+
+同一个毛病在自己身上也修了：`index.js` 与 `drift-guard.js` 里三处 `next()` 调用原来会把 `undefined` 继续往上递，现在都兜成 `enter`。**先保证自己不是加害者。**
+
+### 怎么看有没有兜到
+
+```bash
+curl -s -X POST http://127.0.0.1:<GUI 端口>/armor/api -d '{"op":"chain"}'
+```
+
+```json
+{
+  "ok": true,
+  "version": "2.12.0",
+  "installed": true,
+  "repairs": 2,
+  "incidents": [
+    { "at": "2026-12-12T12:31:04.512Z", "got": "undefined", "keys": [], "turn": 3, "step": 1 }
+  ],
+  "probe": { "calls": 128, "payloadKeys": ["agent", "turn", "step", "messages", "signal", "modelSelection"] }
+}
+```
+
+`repairs` 大于 0 就说明**确实有插件在返回 `undefined`**，`got` / `keys` 是它的形状，`probe.payloadKeys` 用来判断宿主这一版的 payload 有没有变形。`/armor/ui` 的控制台里也有同一份数据（「链路护栏」一行）。
+
+### 找元凶：`tools\doctor.ps1`
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\doctor.ps1
+```
+
+它做四件事：列出每个 profile 的宿主核心版本与全部插件版本；扫出每个插件注册的 `agent/pre-step` 监听器、并标出**读了 `decision.kind` 却没有 `!decision` / `decision?.` / `typeof decision` 保护的**那几处；在 `harness.log` 里找报错原文并打印上下文；最后给出按嫌疑排序的处置顺序。
+
+```powershell
+# 只留一个嫌疑插件继续排查
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\doctor.ps1 -Disable dsh-xxx
+```
+
+`-Disable` 只把它从 `dsh.profile.bundles` 里摘掉（依赖留着，方便回滚），写前留 `package.json.bak-armor-<时间戳>`。
+
+### 处置顺序
+
+1. **完整退出 DSH**（连托盘图标一起退），再启动。升级会留下「旧的 `app.asar` + 新的 `app` 目录」，两者混着加载最容易出这类怪事。
+2. 装上 v2.12.0 以上：崩溃变成一条可查的修复记录，`{"op":"chain"}` 能看到是谁。
+3. 仍然崩：按 doctor 的嫌疑列表 `-Disable` 掉那个插件，跑一轮确认。
+4. 二分：把 `dsh.*` 的 bundle 一次禁一半，每轮试一次。
 ## 控制面
 
 同一份 `state.json`，三个入口：
@@ -763,6 +844,17 @@ install.cmd -Diagnose       # 只体检，不改任何文件，出问题先跑�
 uninstall.cmd               # 卸（只摘登记、删安装副本，永不动你的源码目录）
 ```
 
+### 升级 DSH 之后坏了：`doctor.ps1`
+
+升级宿主会让插件的行为跟着变，最典型的一种是每轮都报 `Cannot read properties of undefined (reading 'kind')`（见下面 L10 一节）。先跑诊断，再决定动谁：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\doctor.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\doctor.ps1 -Logs
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\doctor.ps1 -Disable dsh-xxx
+```
+
+它只读不写（`-Disable` 除外），输出四块：宿主核心版本与「`app.asar` / `app` 目录」时间戳对照、每个 profile 的插件版本表、每个插件注册的 `agent/pre-step` 监听器及无守卫读 `decision.kind` 的位置、`harness.log` 里的报错原文与上下文。`-Json` 给机器读。
 ### 或者：先 clone 再装
 
 ```powershell

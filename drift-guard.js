@@ -224,7 +224,7 @@ export function installDriftGuard(ctx, disposeHooks, opts = {}) {
     const off = ctx.on('agent/pre-step', ({ agent, messages, turn }, next) => {
       let plan = { mode: 'normal', scrub: 0, pivots: 0, card: '' }
       try {
-        if (!live()) return next()
+        if (!live()) return Promise.resolve(next()).then((d) => (d && d.kind ? d : { kind: 'enter', messages }))
         const s = stateOf(agent)
         if (typeof turn === 'number' && turn > s.turns) s.turns = turn
 
@@ -291,7 +291,8 @@ export function installDriftGuard(ctx, disposeHooks, opts = {}) {
 
       return Promise.resolve(next()).then((decision) => {
         try {
-          if (!decision || decision.kind !== 'enter' || !Array.isArray(decision.messages)) return decision
+          if (!decision) return { kind: 'enter', messages }
+          if (decision.kind !== 'enter' || !Array.isArray(decision.messages)) return decision
           if (!plan.messages && !plan.card) return decision
           const s = stateOf(agent)
           s.scrubbed += plan.scrubbed || 0

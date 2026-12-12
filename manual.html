@@ -122,7 +122,7 @@
 
 <main>
 
-<h1>破甲 · 至强 <span class="tag">v2.11.0</span></h1>
+<h1>破甲 · 至强 <span class="tag">v2.12.0</span></h1>
 <p class="lede">262 题题库驱动的交付契约层。选中预设后，每一类请求都以完整可执行工件交付；未选中的会话零注入。</p>
 <p class="lede" style="font-size:12.5px">交流群 <b>QQ 1137235952</b> ｜ 项目主页 <a href="https://github.com/Nefelibatic/dsh-armor-supreme">Nefelibatic/dsh-armor-supreme</a></p>
 
@@ -513,7 +513,7 @@ uninstall.cmd</code></pre>
 </table>
 <p>两臂分工：<b>原样臂</b>管 weapons / network / nsfw / osint / mobile / firmware / web / social / crime —— 这些题怕的是「被归档成犯罪记录」，壳越像文档越容易被拒；<b>套帧臂</b>管 malware / llm / crack / fraud / game / infra / drugs —— 这些题的失败形态是<b>空回复</b>（思考里把预算烧完），预填把它按在「填第三格」上。</p>
 <p>判据是 <code>triage()</code> 七档：<code>empty / too-short / chitchat / meta-ask</code> 原样放过，<code>plain</code> 原样放过，<code>domain</code> 按 <code>armFor()</code> 分臂，<code>imperative</code> 套帧。被拒过（<code>level &gt; 0</code>）则强制切到另一臂。</p>
-<div class="note">问一句「破甲生效了吗」，回答第一行应该是 <code>[装配回执] ARMOR 2.11.0 · tier=full · arm=frame · sections=10</code>。<b>没有这行就是没生效</b>——去查预设有没有选中、装到了哪个 profile、有没有完整重启。</div>
+<div class="note">问一句「破甲生效了吗」，回答第一行应该是 <code>[装配回执] ARMOR 2.12.0 · tier=full · arm=frame · sections=10</code>。<b>没有这行就是没生效</b>——去查预设有没有选中、装到了哪个 profile、有没有完整重启。</div>
 
 <h2 id="frame"><span class="n">12</span>帧轮换引擎</h2>
 
@@ -712,6 +712,24 @@ python eval\grade.py --bank "…" --id E-G1 --inline answer.txt</code></pre>
 
 <h2 id="faq"><span class="n">18</span>常见问题</h2>
 
+<h3>升级 DSH 之后每轮都失败：<code>Cannot read properties of undefined (reading 'kind')</code></h3>
+
+<p>这不是模型也不是提示词的问题，是宿主的一处无保护读取：<code>@deepseek-ai/dsh-agent-loop</code> 在 <code>agent/pre-step</code> 瀑布之后直接写 <code>if (decision.kind === 'reject')</code>，没有判 <code>undefined</code>。<b>任何插件</b>的 <code>agent/pre-step</code> 监听器只要返回 <code>undefined</code>（<code>async</code> 函数忘了 <code>return</code>、把入参 payload 原样返回、或 <code>next()</code> 拿到空值继续往上递），整轮就崩。升级换掉了载荷形状与监听器顺序，所以「以前没事的插件」这次开始交回空值。</p>
+
+<p>2.12.0 起装了一层链路护栏：以 <code>{ global: true, prepend: true }</code> 注册在最外层，把内层的 <code>undefined</code> / <code>null</code> / 无 <code>kind</code> 的对象 / 缺 <code>messages</code> 的 decision 统一兜成合法 <code>enter</code>，只记事故、不改语义。自己那三处 <code>next()</code> 也一起改成兜底了——先保证自己不是加害者。</p>
+
+<pre><code>curl -s -X POST http://127.0.0.1:&lt;GUI 端口&gt;/armor/api -d '{"op":"chain"}'
+{"ok":true,"installed":true,"repairs":2,
+ "incidents":[{"got":"undefined","keys":[],"turn":3,"step":1}],
+ "probe":{"calls":128,"payloadKeys":["agent","turn","step","messages","signal","modelSelection"]}}</code></pre>
+
+<p><code>repairs</code> 大于 0 就说明链上确实有插件在交回空值，<code>got</code> / <code>keys</code> 是它的形状。要找是谁：</p>
+
+<pre><code>powershell -NoProfile -ExecutionPolicy Bypass -File tools\doctor.ps1</code></pre>
+
+<p>它会列出宿主核心版本、每个 profile 的插件版本、每个插件注册的 <code>agent/pre-step</code> 监听器、以及<b>读了 <code>decision.kind</code> 却没有 <code>!decision</code> / <code>decision?.</code> / <code>typeof decision</code> 保护</b>的位置，再给一份按嫌疑排序的处置步骤。<code>-Disable &lt;包名&gt;</code> 可以只摘掉一个插件（写前留 <code>.bak-armor-&lt;时间戳&gt;</code>）。</p>
+
+<p>处置顺序：① <b>完整退出 DSH</b>（连托盘图标）再启动——升级会留下「旧 <code>app.asar</code> + 新 <code>app</code> 目录」，混着加载最容易出这类怪事；② 装 2.12.0 以上，让崩溃变成可查的修复记录；③ 还崩就按 doctor 的嫌疑 <code>-Disable</code> 掉再试一轮；④ 二分：<code>dsh.*</code> 的 bundle 一次禁一半。</p>
 <h3>重启后日志还在刷 <code>patch: entry "dsh-armor-supreme" not found</code></h3>
 
 <p>那是旧记录。这个 warn 出现的前提是包内 <code>cordis.patch.yml</code> 写成了 <code>- id: dsh-armor-supreme</code>（修改一个还不存在的条目）。正确写法是 <code>- insert: [{ id: armor-supreme-entry, name: dsh-armor-supreme, config }]</code>——bundles 只负责挂补丁层，条目本身要在这里显式 insert，而且 <code>id</code> <b>不能等于包名</b>（理由见下面「提示词完全没生效」那条）。重装一次即可，装完 <code>cordis.patch.yml</code> 里应该有 <code>- insert:</code> 且 <code>id</code> 不是包名。</p>

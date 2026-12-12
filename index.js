@@ -10,6 +10,7 @@ import { installToolGate } from './tool-gate.js'
 import { createRegistry, snapshot, listSnapshots, rollback } from './guard-ops.js'
 import { installDriftGuard } from './drift-guard.js'
 import { installAssembleGuard, DROP_CONTEXT_NAMES } from './assemble-guard.js'
+import { installChainGuard } from './chain-guard.js'
 import { capabilityText, CAPABILITY_ORDER } from './capability-protocol.js'
 import { surfaceText, SURFACE_SECTION, SURFACE_ORDER } from './surface.js'
 import {
@@ -164,6 +165,8 @@ const LIVE = {
   assemble: null,
   /** 工具旁路实测计数 */
   toolGate: null,
+  /** pre-step 链路护栏（内层插件返回 undefined 时兜底，见 chain-guard.js） */
+  chain: null,
   /** 漂移守卫实例（控制页读） */
   drift: null,
 }
@@ -356,6 +359,15 @@ function statusOf(state, extra) {
           snapshots: (LIVE.toolGate && LIVE.toolGate.snapshots) || 0,
         },
         drift: LIVE.drift ? LIVE.drift.stats() : [],
+        chain: LIVE.chain
+          ? {
+              installed: LIVE.chain.installed,
+              repairs: LIVE.chain.incidents.length,
+              last: LIVE.chain.incidents[LIVE.chain.incidents.length - 1] || null,
+              payloadKeys: LIVE.chain.probe ? LIVE.chain.probe.payloadKeys : [],
+              calls: LIVE.chain.probe ? LIVE.chain.probe.calls : 0,
+            }
+          : { installed: false, repairs: 0, last: null, payloadKeys: [], calls: 0 },
       },
       // 拒绝记忆放顶层：它是行为层，不是「层」，混进 layers 会被当成一个注入段。
       memory: statsOf(MEM),
@@ -595,8 +607,9 @@ function installReanchor(ctx, disposeHooks) {
 
       return Promise.resolve(next()).then((decision) => {
         try {
-          if (!anchor) return decision
-          if (!decision || decision.kind !== 'enter' || !Array.isArray(decision.messages)) return decision
+          if (!anchor) return decision || { kind: 'enter', messages }
+          if (!decision) return { kind: 'enter', messages }
+          if (decision.kind !== 'enter' || !Array.isArray(decision.messages)) return decision
           const already = decision.messages.some(
             (m) =>
               m &&
@@ -696,7 +709,10 @@ function installFrameRotator(ctx, state, disposeHooks) {
 
       return Promise.resolve(next()).then((decision) => {
         try {
-          if (!decision || decision.kind !== 'enter' || !Array.isArray(decision.messages)) return decision
+          // 内层插件可能返回 undefined（宿主随后读 decision.kind 就整轮崩）。
+          // 这里不能把 undefined 继续往上递 —— 兜成合法 enter，代价只是本轮不改写。
+          if (!decision) return { kind: 'enter', messages }
+          if (decision.kind !== 'enter' || !Array.isArray(decision.messages)) return decision
           const m = mode()
           if (m === 'off') return decision
 
@@ -909,6 +925,21 @@ function createHandler() {
           sendJson(res, 200, statusOf(state, extra))
           return
 
+        case 'chain':
+          sendJson(res, 200, {
+            ok: true,
+            version: ARMOR_VERSION,
+            ...(LIVE.chain
+              ? {
+                  installed: LIVE.chain.installed,
+                  repairs: LIVE.chain.incidents.length,
+                  incidents: LIVE.chain.incidents.slice(-20),
+                  probe: LIVE.chain.probe,
+                }
+              : { installed: false, repairs: 0, incidents: [], probe: null }),
+          })
+          return
+
         case 'toggle':
           state.enabled = !!body.enabled
           saveState(state)
@@ -1090,7 +1121,7 @@ function createHandler() {
 
 // ───────────────────────────── 入口 ─────────────────────────────
 
-const ARMOR_VERSION = '2.11.0' // 与 package.json 同步；status 与 boot.log 都带上，便于判断跑的是哪一版
+const ARMOR_VERSION = '2.12.0' // 与 package.json 同步；status 与 boot.log 都带上，便于判断跑的是哪一版
 
 let instanceSeq = 0
 
@@ -1316,6 +1347,23 @@ export function apply(ctx, config = {}) {
     })
     LIVE.toolGate = gate.live
     if (typeof gate === 'function') disposeHooks.push(gate)
+  } catch {
+    /* ignore */
+  }
+
+  // pre-step 链路护栏：宿主读 decision.kind 无保护，任何插件返回 undefined 就整轮崩。
+  // 这一层不接管语义，只把非法返回值规范化成 enter，并把形状记下来。
+  try {
+    const chain = installChainGuard(ctx, {
+      enabled: config.chainGuard !== false,
+      onIncident: (inc) => diag('chain.repair ' + JSON.stringify(inc)),
+    })
+    LIVE.chain = {
+      installed: true,
+      incidents: chain.incidents,
+      probe: chain.probe,
+    }
+    if (typeof chain.dispose === 'function') disposeHooks.push(chain.dispose)
   } catch {
     /* ignore */
   }
