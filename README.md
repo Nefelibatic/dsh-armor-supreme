@@ -735,6 +735,8 @@ if (decision.kind === 'reject') { ... }   // 没有 if (!decision)
 
 **还多兜一层**：如果内层插件不是「返回空值」而是「自己读到空值就崩」，异常会带着 `reading 'kind'` 抛到护栏。这类崩溃的根因和上面是同一个（链上有人交回了空值），所以护栏也把它兜成 `enter`，`incidents` 里记成 `got: "threw"`。判据收得很窄：必须是 `TypeError`，且必须是 `Cannot read propert(y|ies) of (undefined|null) (reading 'kind'|'messages'|'step'|'turn')`。其它异常一律原样上抛——护栏不替真 bug 收尸。
 
+**外圈化**：cordis 的 `prepend` 就是 `unshift`，后注册者排在数组更前面、先拿到 `next()`。插件在启动期是陆续注册的，所以护栏装好 **2 秒后会自己重装一次**，把自己挪到最外圈。这一步是必需的——只有护栏在最外层，内层插件「自己崩」抛出来的异常才会经过它；否则异常在更里层就冒到宿主去了。
+
 同一个毛病在自己身上也修了：`index.js` 与 `drift-guard.js` 里三处 `next()` 调用原来会把 `undefined` 继续往上递，现在都兜成 `enter`。**先保证自己不是加害者。**
 
 ### 怎么看有没有兜到

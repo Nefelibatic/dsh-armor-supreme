@@ -1354,16 +1354,40 @@ export function apply(ctx, config = {}) {
   // pre-step 链路护栏：宿主读 decision.kind 无保护，任何插件返回 undefined 就整轮崩。
   // 这一层不接管语义，只把非法返回值规范化成 enter，并把形状记下来。
   try {
-    const chain = installChainGuard(ctx, {
-      enabled: config.chainGuard !== false,
-      onIncident: (inc) => diag('chain.repair ' + JSON.stringify(inc)),
-    })
-    LIVE.chain = {
-      installed: true,
-      incidents: chain.incidents,
-      probe: chain.probe,
+    const installOnce = () =>
+      installChainGuard(ctx, {
+        enabled: config.chainGuard !== false,
+        onIncident: (inc) => diag('chain.repair ' + JSON.stringify(inc)),
+      })
+
+    let liveDispose = null
+    const adopt = (chain) => {
+      LIVE.chain = {
+        installed: true,
+        incidents: chain.incidents,
+        probe: chain.probe,
+      }
+      liveDispose = typeof chain.dispose === 'function' ? chain.dispose : null
     }
-    if (typeof chain.dispose === 'function') disposeHooks.push(chain.dispose)
+
+    adopt(installOnce())
+    disposeHooks.push(() => {
+      if (liveDispose) liveDispose()
+    })
+
+    // cordis 的 prepend 是 unshift —— 后注册的排在更外层、先拿到 next。
+    // 启动期别的插件还在陆续注册，所以等 2s 再装一次，把护栏挪到最外圈：
+    // 只有它在最外层，内层插件「自己读到空值就崩」抛出的异常才会经过它。
+    const hoist = setTimeout(() => {
+      try {
+        if (!LIVE.chain || !LIVE.chain.installed) return
+        if (liveDispose) liveDispose()
+        adopt(installOnce())
+      } catch {
+        /* ignore */
+      }
+    }, 2000)
+    if (typeof hoist.unref === 'function') hoist.unref()
   } catch {
     /* ignore */
   }
