@@ -258,7 +258,7 @@ function Get-HookSites([string]$pluginDir) {
       # A listener that can hand undefined back to the host is a second, independent bug.
       $returnsVoid = $false
       for ($j = $i; $j -le $limit; $j++) {
-        if ($lines[$j] -match ':\s*undefined\b' -or $lines[$j] -match 'return\s+undefined\b') { $returnsVoid = $true; break }
+        if ($lines[$j] -match 'return\s+undefined\b' -or $lines[$j] -match 'return\s*;') { $returnsVoid = $true; break }
       }
       [void]$sites.Add([pscustomobject]@{
         file = $rel
@@ -418,7 +418,7 @@ foreach ($entry in $scored) {
       }
       $flag = ''
       $color = 'Gray'
-      if ($r.unguarded -gt 0) { $flag = '  <== reads decision.kind unguarded (crash source)'; $color = 'Red' }
+      if ($r.unguarded -gt 0) { $flag = '  <== reads decision.kind without a guard (the crash site)'; $color = 'Red' }
       elseif ($r.peerMismatch) { $flag = '  <== peer core mismatch'; $color = 'Yellow' }
       Write-Host ('  {0,-34} {1,-10} {2,-16} {3}{4}' -f $r.name, $r.version, $(if ($r.peer -ne '') { $r.peer } else { '-' }), $r.hooks, $flag) -ForegroundColor $color
     }
@@ -433,7 +433,7 @@ foreach ($r in $allPlugins) {
   if ($seenSuspect.ContainsKey($r.name)) { continue }
   if ($r.unguarded -gt 0) {
     $seenSuspect[$r.name] = 1
-    $suspects += [pscustomobject]@{ name = $r.name; reason = ('pre-step reads decision.kind without a guard at ' + $r.sites); weight = 100 }
+    $suspects += [pscustomobject]@{ name = $r.name; reason = ('reads decision.kind without a guard at ' + $r.sites + ' -- this is where the TypeError surfaces, not necessarily where it starts'); weight = $(if ($r.peerMismatch) { 100 } else { 70 }) }
   } elseif ($r.peerMismatch -and $r.hooks -gt 0) {
     $seenSuspect[$r.name] = 1
     $suspects += [pscustomobject]@{ name = $r.name; reason = ('built for core ' + $r.peer + ', host is ' + $hostCore); weight = 60 }
