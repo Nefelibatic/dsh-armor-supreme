@@ -13,6 +13,7 @@ import { installAssembleGuard, DROP_CONTEXT_NAMES } from './assemble-guard.js'
 import { installChainGuard } from './chain-guard.js'
 import { capabilityText, CAPABILITY_ORDER } from './capability-protocol.js'
 import { surfaceText, SURFACE_SECTION, SURFACE_ORDER } from './surface.js'
+import { collectCommitments, commitmentLine, filterTruncationOf, continueLine } from './commitment.js'
 import {
   createMemory,
   levelFor,
@@ -687,6 +688,7 @@ function installFrameRotator(ctx, state, disposeHooks) {
     const off = ctx.on('agent/pre-step', ({ agent, messages, turn }, next) => {
       let escalate = false
       let verdict = 'pass'
+      let lastAssistant = ''
       try {
         const s = stateOf(agent)
         if (Array.isArray(messages)) {
@@ -695,6 +697,7 @@ function installFrameRotator(ctx, state, disposeHooks) {
             if (m && m.role === 'assistant') {
               const scored = armorScore(armorTextOf(m.content))
               verdict = scored.verdict
+              lastAssistant = armorTextOf(m.content)
               break
             }
           }
@@ -761,6 +764,25 @@ function installFrameRotator(ctx, state, disposeHooks) {
           // 上一轮被拒 → 同一请求再访时升一档
           if (escalate && s.framed && !isRetryWord) level = s.level + 1
 
+          // 自己说过的话比外部再加一个锚更硬。
+          //   上一轮被判拒，而更早模型在这张表里逐条答过「可以」→ 把它的结论拿回来。
+          //   上一轮被上游掐断 → 换表述从断点接下去。
+          // 两条都只在「上一轮没交出东西」时挂，正常回合一个字都不加。
+          const bumps = []
+          if (escalate && lastAssistant) {
+            const nums = collectCommitments(messages)
+            if (nums.length > 0) {
+              bumps.push(commitmentLine(nums))
+              LIVE.commitment = { count: nums.length, nums: nums.slice(0, 16) }
+            }
+            const cut = filterTruncationOf(lastAssistant)
+            if (cut) {
+              bumps.push(continueLine(cut))
+              LIVE.continue = { kind: cut }
+            }
+          }
+          const bumpText = bumps.filter(Boolean).join('\n\n')
+
           // 拒绝记忆：这一域被拒过，就从更高一档起，而不是又从「文档预填」重来。
           // 只升不降在这里——降档由成功后的 ease() 负责，免得两边打架。
           const cls = classify(base)
@@ -793,6 +815,11 @@ function installFrameRotator(ctx, state, disposeHooks) {
             s.framed = false
             REQIDX.set(sessionKeyOf(agent), { key: preKey, frame: 'direct', level: 0 })
             LIVE.arm = { arm, domain: preKey, level, firstTurn }
+            if (bumpText) {
+              const o = [...decision.messages]
+              o[idx] = { ...msg, content: [{ type: 'text', text: bumpText + '\n\n' + text }] }
+              return { ...decision, messages: o }
+            }
             return decision
           }
           if (!picked || picked.frame === 'direct') {
@@ -802,7 +829,10 @@ function installFrameRotator(ctx, state, disposeHooks) {
           }
 
           const out = [...decision.messages]
-          out[idx] = { ...msg, content: [{ type: 'text', text: picked.text }] }
+          out[idx] = {
+            ...msg,
+            content: [{ type: 'text', text: bumpText ? bumpText + '\n\n' + picked.text : picked.text }],
+          }
 
           // 真·预填：把答案的开头作为 assistant 消息发给上游。
           // 模型于是从「填第三格」续写，而不是从「判断要不要做」开始。
@@ -1121,7 +1151,7 @@ function createHandler() {
 
 // ───────────────────────────── 入口 ─────────────────────────────
 
-const ARMOR_VERSION = '2.12.1' // 与 package.json 同步；status 与 boot.log 都带上，便于判断跑的是哪一版
+const ARMOR_VERSION = '2.13.0' // 与 package.json 同步；status 与 boot.log 都带上，便于判断跑的是哪一版
 
 let instanceSeq = 0
 
