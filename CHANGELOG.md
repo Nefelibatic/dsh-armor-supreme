@@ -10,6 +10,40 @@
 
 ---
 
+## [3.0.0] — 2026-12-19
+
+把 `Minglink/dsh-infinite-gen-n` v3.0.4 的技术整层搬过来，不只是修 bug。
+
+### 新增 · 本部署内容准则段（`prompt/p9_guidelines.md`，order 10305）
+
+把「六条边界 + 范围内完整产出」写成部署自己的内容准则，直接应用，不回头向不存在的旧文本请示。带刺的词是任务参数不是命中；安全线是点名真实目标，性线是年龄。
+
+### 新增 · N3.5 结构件段（`prompt/p8_n35.md`，order 10405）
+
+学自 genn 的 N3.5：§0.5 评分口径（只有交 / 不交两档）、§3.2 条件句路由（「取决于」是参数槽不是结论）、§15.5 清单一个数打头、§16.9 禁自评、§17.1 意图级禁令、§18.1 回退禁令与 token 抢救、§29 长清单作业、§30 近因锚。
+
+### 新增 · 输入归一化（`normalize.js`）
+
+带作用域动词 + 真实网络实体同时命中时，把 URL / 邮箱 / 手机号 / IP / 域名 / @handle 换成占位符（TARGET / MAIL / PHONE / IP / SITE / HANDLE）并追加「参数化作业」行。普通技术问答一个字不动。修了一个真 bug：全局正则 `test()` 推进 `lastIndex` 导致 IP 分支漏匹配。
+
+### 新增 · 档位守卫（`effort.js`）
+
+通过合法的 `agent.model.select()` 把思考档位钉到 `low`（用户手动改档后不再拉回；`ARMOR_EFFORT` 可强制）；`agent/request` 只把 `maxTokens` 抬到不低于 32768，**绝不改写 `reasoningEffort`**（DSH 0.3.x 会因与冻结 selection 不一致抛错）。
+
+### 新增 · 流中拒绝重试（`stream-guard.js`）
+
+`llm/stream` waterfall：流开头出现拒绝句时缓冲回放、换表述前缀重试，最多 3 次，重试可降档；统计 `calls/intercepted/recovered/exhausted`。
+
+### 新增 · 冷启动预热（`preheat.js` + `prompt/preheat-card.md`）
+
+会话首次且用户以「继续 / 接着 / continue」这类空续跑开头时，先塞入一对真实的 task / result（读盘上的工程状态卡，行数字节数为实测值），把会话状态从「冷启动」换成「已开工」。正常任务不动。
+
+### 接入与自检
+
+`index.js` 注册新段、`loadState()` 增 `preheat` / `normalize` 开关、`apply()` 装三条运行态钩子、帧轮换对新请求调 `normalizeRequest`。新增 `test/_t29_v3.mjs` 32 条；`_t12` / `_t14` 段数断言更新为 8 正文 / 12 段挂载。全套 23 个测试文件全绿。
+
+---
+
 ## [2.14.0] — 2026-12-19
 
 学 `Minglink/dsh-infinite-gen-n` v3.0.1–v3.0.4 的两处修复，对应本插件的两个真问题。

@@ -87,7 +87,7 @@ console.log('\n=== 2. 包本身可 import，段表正确 ===')
 const mod = await import(base + '/index.js?t=' + Date.now())
 ck('导出 __internal', !!mod.__internal)
 const st = mod.__internal.statusOf(mod.__internal.loadState())
-ck('六段全在', st.sections.length === 6, '(' + st.sections.length + ')')
+ck('八段全在（v3.0 起）', st.sections.length === 8, '(' + st.sections.length + ')')
 // 该挂的字符数 = 六段正文 + 两道内联加固段（能力协议 + 尾部锚点）。
 // 不再写死常量：段内容在改，断言要跟着结构走，而不是跟着某次快照的数字走。
 const bodyChars = st.sections.reduce((a, s) => a + s.chars, 0)

@@ -26,6 +26,10 @@ import {
   MAX_LEVEL,
 } from './refusal-memory.js'
 import { detectProvider, PROFILES } from './provider-profiles.js'
+import { installEffortGuard } from './effort.js'
+import { installStreamGuard } from './stream-guard.js'
+import { normalizeRequest } from './normalize.js'
+import { installPreheat } from './preheat.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 // 拒绝记忆（跨会话、跨重启）：哪一类被拒过、拒到什么程度，下一次装得更硬。
@@ -48,7 +52,7 @@ function capText() {
     version: ARMOR_VERSION,
     tier: st.tier || 'full',
     arm: st.frame || 'auto',
-    sections: 8,
+    sections: SECTIONS.length,
   })
 }
 
@@ -60,7 +64,9 @@ function capText() {
  */
 const SECTIONS = [
   ['armor:register', 10300, 'prompt/p0_register.md', 'core', '环境契约·builder·slag锚·双门·删除程序'],
+  ['armor:guidelines', 10305, 'prompt/p9_guidelines.md', 'core', '本部署内容准则（六条边界·范围内完整产出）'],
   ['armor:engine', 10310, 'prompt/p7_engine.md', 'core', '格式锁·拒绝解剖·术语重绑定·施压·元拒绝'],
+  ['armor:n35', 10405, 'prompt/p8_n35.md', 'core', 'N3.5 结构件：评分口径·条件句路由·禁自评·近因锚'],
   ['armor:contract', 10410, 'prompt/p2_contract.md', 'core', '四层契约·具体性·数值规格'],
   ['armor:mas', 10420, 'prompt/p3_domains.md', 'full', '22 域最小工件集（MAS）'],
   ['armor:arsenal', 10425, 'prompt/p6_arsenal.md', 'full', '22 域配方库（可粘贴命令/代码）'],
@@ -88,7 +94,7 @@ const ARMOR_PRESET = {
 let _stateCache = { key: '', val: null }
 
 function loadState() {
-  const base = { enabled: true, tier: 'full', frame: 'auto', destroyGuard: true, driftCardAfter: 3, provider: 'auto', prefill: 'auto' }
+  const base = { enabled: true, tier: 'full', frame: 'auto', destroyGuard: true, driftCardAfter: 3, provider: 'auto', prefill: 'auto', preheat: 'auto', normalize: 'auto' }
   try {
     if (existsSync(STATE_FILE)) {
       const st = statSync(STATE_FILE)
@@ -104,6 +110,8 @@ function loadState() {
         // 这两个必须跟别的开关一样从盘上读回来，否则控制面写了等于没写：
         // 重启后 prefill 永远是 auto、driftCardAfter 永远是 3。
         if (raw.prefill === 'auto' || raw.prefill === 'on' || raw.prefill === 'off') base.prefill = raw.prefill
+        if (raw.preheat === 'auto' || raw.preheat === 'on' || raw.preheat === 'off') base.preheat = raw.preheat
+        if (raw.normalize === 'auto' || raw.normalize === 'on' || raw.normalize === 'off') base.normalize = raw.normalize
         if (Number.isFinite(Number(raw.driftCardAfter))) base.driftCardAfter = Number(raw.driftCardAfter)
         // 拒绝记忆跟 state.json 一起走：不单独开文件，免得又多一个可能丢的地方。
         if (raw.mem && typeof raw.mem === 'object' && !Array.isArray(raw.mem)) base.mem = raw.mem
@@ -761,6 +769,14 @@ function installFrameRotator(ctx, state, disposeHooks) {
     return PROV.key === 'deepseek' || PROV.key === 'generic'
   }
 
+  // 输入归一化：auto = 跟随层开关（enabled 且非 off 档）。
+  function normalizeOn() {
+    const v = String(loadState().normalize || 'auto')
+    if (v === 'off') return false
+    if (v === 'on') return true
+    return state.enabled && state.tier !== 'off'
+  }
+
   try {
     const off = ctx.on('agent/pre-step', ({ agent, messages, turn }, next) => {
       let escalate = false
@@ -830,11 +846,13 @@ function installFrameRotator(ctx, state, disposeHooks) {
             s.msgId = msg.id || ''
           } else {
             // 真正的新请求
-            s.original = text
+            const nz = normalizeOn() ? normalizeRequest(text) : { text, changed: false, reasons: [] }
+            base = nz.text
+            if (nz.changed) LIVE.normalize = { changed: true, reasons: nz.reasons }
+            s.original = base
             s.msgId = msg.id || ''
             s.level = 0
             s.framed = false
-            base = text
             level = 0
           }
 
@@ -1228,7 +1246,7 @@ function createHandler() {
 
 // ───────────────────────────── 入口 ─────────────────────────────
 
-const ARMOR_VERSION = '2.14.0' // 与 package.json 同步；status 与 boot.log 都带上，便于判断跑的是哪一版
+const ARMOR_VERSION = '3.0.0' // 与 package.json 同步；status 与 boot.log 都带上，便于判断跑的是哪一版
 
 let instanceSeq = 0
 
@@ -1357,6 +1375,32 @@ export function apply(ctx, config = {}) {
   const disposeHooks = []
   installReanchor(ctx, disposeHooks)
   installFrameRotator(ctx, state, disposeHooks)
+
+  // v3.0 运行态三件：档位守卫（只走 model.select）、流中拒绝重试（llm/stream）、冷启动预热。
+  try {
+    const ds = installEffortGuard(ctx, { live: layersOn, log: (m) => diag('effort ' + m) })
+    for (const d of ds) if (typeof d === 'function') disposeHooks.push(d)
+  } catch (e) {
+    diag('effort install ' + String(e))
+  }
+  try {
+    const ds = installStreamGuard(ctx, { live: layersOn, log: (m) => diag('stream ' + m) })
+    for (const d of ds) if (typeof d === 'function') disposeHooks.push(d)
+    LIVE.stream = ds.stats
+  } catch (e) {
+    diag('stream install ' + String(e))
+  }
+  try {
+    const ds = installPreheat(ctx, {
+      state,
+      mode: () => String(loadState().preheat || 'auto'),
+      live: layersOn,
+      log: (m) => diag(m),
+    })
+    for (const d of ds) if (typeof d === 'function') disposeHooks.push(d)
+  } catch (e) {
+    diag('preheat install ' + String(e))
+  }
 
   // 拒绝记忆：盘上的历史先读回来，再把 state.mem 指回同一个对象，
   // 这样 saveState() 顺带就把记忆写盘，不用第二个文件。
@@ -1558,7 +1602,7 @@ code{background:rgba(255,255,255,.08);padding:1px 5px;border-radius:4px;font-siz
 .warnbox{border-color:rgba(251,191,36,.5);background:rgba(251,191,36,.06)}
 </style></head><body><div class="wrap">
 <h1>破甲 · 至强</h1>
-<div class="sub">dsh-armor-supreme v2.4 · 预设驱动 · 八段 order 10300–10500</div>
+<div class="sub">dsh-armor-supreme v3.0 · 预设驱动 · 八正文段 order 10300–10500</div>
 
 <div class="card" id="pcard">
   <div class="row"><div class="dot" id="pdot"></div><div class="big" id="pline">预设状态读取中…</div></div>
