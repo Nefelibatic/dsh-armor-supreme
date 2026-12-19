@@ -1,6 +1,6 @@
 {
   "name": "dsh-armor-supreme",
-  "version": "2.13.0",
+  "version": "2.14.0",
   "private": false,
   "type": "module",
   "description": "分层上下文装配 · Layered context assembly for DSH agents: ordered prompt sections, register lock, tail anchor, per-family surface layer, frame permutation, drift guard, deliverable snapshot/rollback, observable control plane",

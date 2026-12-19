@@ -10,6 +10,28 @@
 
 ---
 
+## [2.14.0] — 2026-12-19
+
+学 `Minglink/dsh-infinite-gen-n` v3.0.1–v3.0.4 的两处修复，对应本插件的两个真问题。
+
+### 修复 · 状态读取的热路径
+
+`loadState()` 每轮被 `mode()` / `prefillOn()` / 拒绝记忆等多次调用，每次都 `existsSync` + `readFileSync` + `JSON.parse`。改为按 `statSync(STATE_FILE)` 的 `mtimeMs:size` 做键的模块级缓存，命中直接返回；`saveState()` 写完主动失效。不用 TTL——TTL 会让「刚点完开关没生效」变成真 bug。
+
+### 修复 · 运行态活过重载
+
+原 `perAgent` 是 `Map<agent>`，而这个包会被挂两次（常驻 + 预设），热重载、会话重建还会换 agent 对象——对象键上的状态在换对象那一刻就没了，表现是「刚升上去的档位下一轮又回到最低」，日志里看不出报错。改为 `makeStateStore(create, name)`：主索引 `Map<sessionId>`，WeakMap 只兜拿不到 id 的对象，Map 超 512 项 `clear()`；同名仓库挂 `globalThis.__armorStateStores`，跨实例只有一张表。`stableSessionId()` 取 `header.id || header.sessionId || agent.id || agent.sessionId`。
+
+### 不做 · 不改 reasoningEffort
+
+dsh-infinite-gen-n v3.0.2 修的是「在 `agent/request` 里改写 `reasoningEffort` 会与步骤准备冻结的 selection 不一致而抛错」。本插件不碰 `agent/request` / `reasoningEffort` / `model/select`，无需改；记下来免得以后有人为「更用力」加进去。
+
+### 自检
+
+新增 `test/_t28_session_state.mjs` 18 条（同 session id 跨对象共享 / 会话重建档位仍在 / 字符串 agent 不抛 / 无 id 对象各归各 / 同名仓库复用 / `stableSessionId` 七种取法）。全套 22 个测试文件全绿。
+
+---
+
 ## [2.13.0] — 2026-12-13
 
 从 `CallMeGuLab/dsh-purge-safe` 2026-12-01 的两个 commit 里吸收了三件真东西，都是「上一轮没交出东西」时才有机会用的手段，正常回合一个字都不注入。

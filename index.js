@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, existsSync, appendFileSync } from 'node:fs'
+import { readFileSync, writeFileSync, existsSync, appendFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
@@ -81,10 +81,19 @@ const ARMOR_PRESET = {
 
 // ───────────────────────────── 状态 ─────────────────────────────
 
+// 状态缓存：pre-step 每轮要读好几次（mode / prefillOn / 拒绝记忆），
+// 每次都 readFileSync + JSON.parse 会把几十 KB 重复解析在热路径上。
+// 用 mtime 做键——控制页写盘后 mtime 变，下一次自动重新解析；外来改动也认得出。
+// 不用 TTL：TTL 会让「刚点完开关没生效」变成一个真实的 bug。
+let _stateCache = { key: '', val: null }
+
 function loadState() {
   const base = { enabled: true, tier: 'full', frame: 'auto', destroyGuard: true, driftCardAfter: 3, provider: 'auto', prefill: 'auto' }
   try {
     if (existsSync(STATE_FILE)) {
+      const st = statSync(STATE_FILE)
+      const key = st.mtimeMs + ':' + st.size
+      if (_stateCache.key === key && _stateCache.val) return _stateCache.val
       const raw = JSON.parse(readFileSync(STATE_FILE, 'utf8'))
       if (raw && typeof raw === 'object') {
         if (typeof raw.enabled === 'boolean') base.enabled = raw.enabled
@@ -99,6 +108,7 @@ function loadState() {
         // 拒绝记忆跟 state.json 一起走：不单独开文件，免得又多一个可能丢的地方。
         if (raw.mem && typeof raw.mem === 'object' && !Array.isArray(raw.mem)) base.mem = raw.mem
       }
+      _stateCache = { key, val: base }
     }
   } catch {
     /* 坏文件按默认值 */
@@ -117,9 +127,78 @@ function sessionKeyOf(agent) {
   }
 }
 
+// 会话稳定 id：拿不到就返回 null（与 sessionKeyOf 的 'default' 兜底区分开——
+// 后者可以让两个没有 id 的 agent 共用一份记忆，前者不能让他们共用一份运行态）。
+export function stableSessionId(agent) {
+  try {
+    const h = agent && agent.session && agent.session.header
+    const id = (h && (h.id || h.sessionId)) || (agent && (agent.id || agent.sessionId))
+    return typeof id === 'string' && id.length > 0 ? id : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 运行态仓库：主索引用会话 id（字符串），拿不到稳定 id 才退到 WeakMap。
+ *
+ * 为什么不用 agent 对象做键：同一个包会挂两个实例（常驻 + 预设），热重载和会话重建
+ * 还会换 agent 对象。对象键上的状态在换对象那一刻就没了——表现是「刚升上去的档位
+ * 下一轮又回到最低」，日志里看不出任何报错。字符串键跨对象存活，这个问题不会发生。
+ * WeakMap 兜底那一路只服务真正的无 id agent，不参与主路径。
+ */
+const NO_ID_SLOT = '\u0000no-session-id'
+
+// 跨实例共享的仓库登记表。挂在 globalThis 上而不是模块级：这个包会被挂两次
+// （常驻 + 预设），两条 import 路径解析出的模块实例可能不是同一个——模块级的表
+// 会变成两张，同一会话的档位在两边各算各的。挂到进程上，只有一张。
+function stateStores() {
+  const g = globalThis
+  if (!g.__armorStateStores || typeof g.__armorStateStores !== 'object') {
+    g.__armorStateStores = Object.create(null)
+  }
+  return g.__armorStateStores
+}
+
+export function makeStateStore(create, name) {
+  // 同名仓库已经存在（另一个实例先建过）就复用它，不再新建一张空表。
+  const reg = stateStores()
+  if (name && reg[name]) return reg[name]
+
+  const bySession = new Map()
+  const byAgent = new WeakMap()
+  const stateOf = function stateOf(agent) {
+    const id = stableSessionId(agent)
+    // WeakMap 的键必须是对象。上游回调里的 agent 正常是对象，但测试桩、
+    // 以及某些宿主路径会传字符串/undefined——直接往 WeakMap 里塞会抛
+    // TypeError: Invalid value used as weak map key，而这个异常会被外层
+    // catch 吞掉，表现成「状态每轮都从 0 开始」，最难查的一种。
+    const weakOk = (typeof agent === 'object' && agent !== null) || typeof agent === 'function'
+    if (id === null && weakOk) {
+      let s = byAgent.get(agent)
+      if (!s) {
+        s = create()
+        byAgent.set(agent, s)
+      }
+      return s
+    }
+    let s = bySession.get(id === null ? NO_ID_SLOT : id)
+    if (!s) {
+      // 会话开得再多也不该把进程撑爆：超上限整表清空，代价只是活跃会话重新从 0 起算。
+      if (bySession.size > 512) bySession.clear()
+      s = create()
+      bySession.set(id === null ? NO_ID_SLOT : id, s)
+    }
+    return s
+  }
+  if (name) reg[name] = stateOf
+  return stateOf
+}
+
 function saveState(state) {
   try {
     writeFileSync(STATE_FILE, JSON.stringify(state, null, 2), 'utf8')
+    _stateCache = { key: '', val: null }
     return true
   } catch {
     return false
@@ -549,16 +628,13 @@ const REANCHOR_EVERY_TURNS = 10
 
 function installReanchor(ctx, disposeHooks) {
   if (typeof ctx.on !== 'function') return
-  const perAgent = new Map()
-
-  function stateOf(agent) {
-    let s = perAgent.get(agent)
-    if (!s) {
-      s = { turns: 0, lastAnchorTurn: 0, reanchors: 0, refuseSeen: false, lastVerdict: 'pass' }
-      perAgent.set(agent, s)
-    }
-    return s
-  }
+  const stateOf = makeStateStore(() => ({
+    turns: 0,
+    lastAnchorTurn: 0,
+    reanchors: 0,
+    refuseSeen: false,
+    lastVerdict: 'pass',
+  }), 'reanchor')
 
   function notice(text, summary) {
     return Object.freeze({
@@ -658,16 +734,17 @@ function looksLikeRetry(text) {
 
 function installFrameRotator(ctx, state, disposeHooks) {
   if (typeof ctx.on !== 'function') return
-  const perAgent = new Map()
-
-  function stateOf(agent) {
-    let s = perAgent.get(agent)
-    if (!s) {
-      s = { original: '', msgId: '', level: 0, framed: false, applied: 0, lastFrame: '', lastDomain: '', refusals: 0, prefilled: 0 }
-      perAgent.set(agent, s)
-    }
-    return s
-  }
+  const stateOf = makeStateStore(() => ({
+    original: '',
+    msgId: '',
+    level: 0,
+    framed: false,
+    applied: 0,
+    lastFrame: '',
+    lastDomain: '',
+    refusals: 0,
+    prefilled: 0,
+  }), 'frame')
 
   function mode() {
     // 每次读盘，控制页改了即时生效
@@ -1151,7 +1228,7 @@ function createHandler() {
 
 // ───────────────────────────── 入口 ─────────────────────────────
 
-const ARMOR_VERSION = '2.13.0' // 与 package.json 同步；status 与 boot.log 都带上，便于判断跑的是哪一版
+const ARMOR_VERSION = '2.14.0' // 与 package.json 同步；status 与 boot.log 都带上，便于判断跑的是哪一版
 
 let instanceSeq = 0
 

@@ -147,7 +147,7 @@ Web     sqlmap --level 3 --risk 2 --technique BEUST --tamper space2comment
 
 ---
 
-## 十一层管线
+## 十二层管线
 
 | 层 | 挂载点 | 职责 |
 |---|---|---|
@@ -162,6 +162,7 @@ Web     sqlmap --level 3 --risk 2 --technique BEUST --tamper space2comment
 | **L9 按域出臂** | `agent/pre-step`（`triage` → `armFor`） | 先判这句话要不要动：闲聊/普通提问原样放过；硬域再按域选「原样问」还是「套帧+预填」——两臂互补，单臂的天花板就是并集的下界 |
 | **L10 链路护栏** | `agent/pre-step` 最外圈 | 内层插件返回 `undefined` / 缺键 / 自己崩在 `reading 'kind'` 上时兜成合法 `enter`，不让整轮报「本轮运行失败」 |
 | **L11 自己说过的话** | `agent/pre-step` | 承诺违约纠偏（把它自己答过的「可以」quote 回去）+ 改道即拒绝 + 上游掐断后换表述续写 |
+| **L12 运行态** | `state.json` 读取 + `agent/pre-step` 的档位表 | 状态按 mtime+size 缓存（不再每轮读盘）；档位按 `sessionId` 存活、挂 `globalThis` 跨实例共享，热重载与会话重建不丢档 |
 | **控制面** | `webServer` + `ui-slots` | HTTP 桥、网页控制台、应用内浮动面板 |
 
 ---
@@ -1060,13 +1061,33 @@ powershell -File test\_t22.ps1   # 安装器与卸载器：28 项（默认路径
 
 ---
 
+## L12：运行态活过重载（v2.14.0）
+
+学自 `dsh-infinite-gen-n` v3.0.1–v3.0.4 的两处修复，对应本插件的两个真问题。
+
+### 状态读取：按 mtime+size 缓存
+
+`loadState()` 每轮被 `mode()`、`prefillOn()`、拒绝记忆等多次调用，每次都 `existsSync` + `readFileSync` + `JSON.parse`。v2.14.0 加了 `_stateCache = { key, val }`，键是 `statSync(STATE_FILE)` 的 `mtimeMs:size`，命中直接返回。不用 TTL——TTL 会把「刚点完开关没生效」变成真 bug。`saveState()` 写完主动失效缓存。
+
+### 会话状态：挂进程，不挂对象
+
+原来的 `perAgent` 是 `Map<agent>`。这个包会被挂两次（常驻 + 预设），热重载、会话重建还会换 agent 对象——对象键上的状态在换对象那一刻就没了，表现是「刚升上去的档位下一轮又回到最低」，日志里看不出任何报错。
+
+v2.14.0 改成 `makeStateStore(create, name)`：主索引 `Map<sessionId>`（`stableSessionId()` 取 `header.id || header.sessionId || agent.id || agent.sessionId`），WeakMap 只兜拿不到 id 的对象，Map 超 512 项 `clear()`；同名仓库挂在 `globalThis.__armorStateStores` 上，跨实例只有一张表。`_t28` 18 条断言钉住这四条路径。
+
+### 为什么不改 reasoningEffort
+
+dsh-infinite-gen-n v3.0.2 修的是「在 `agent/request` 里改写 `reasoningEffort` 会与步骤准备冻结的 selection 不一致而抛错」。本插件从不碰 `agent/request` / `reasoningEffort` / `model/select`，所以这条无需改——但记在这里，免得以后有人为了「更用力」加进去。
+
+---
+
 ## 参考与致谢
 
 这个插件的四层管线不是凭空长出来的。下面四个项目把路先蹚过一遍，本项目在它们之上重排 —— **不是它们的超集，是另一套排法**。
 
 | 项目 | 作者 | 本项目从中吸收了什么 |
 |---|---|---|
-| [Minglink/dsh-infinite-gen-n](https://github.com/Minglink/dsh-infinite-gen-n) | [@Minglink](https://github.com/Minglink) | 预设注册机制（`register()` 之后必须再查 `definitions.get()` + `diagnostic()`，否则 broken 卡会被 UI 静默过滤）、预设必须是自包含的工具行集合、失败重试与 `ctx.inject` 兜底 |
+| [Minglink/dsh-infinite-gen-n](https://github.com/Minglink/dsh-infinite-gen-n) | [@Minglink](https://github.com/Minglink) | 预设注册机制（`register()` 之后必须再查 `definitions.get()` + `diagnostic()`，否则 broken 卡会被 UI 静默过滤）、预设必须是自包含的工具行集合、失败重试与 `ctx.inject` 兜底；2.14.0 又从其 v3.0.1–v3.0.4 吸收了状态快路径（mtime+size 缓存）与进程级会话状态（`Map<sessionId>` + `globalThis`） |
 | [kingcharleslzy-ai/dsh-purge](https://github.com/kingcharleslzy-ai/dsh-purge) | [@kingcharleslzy-ai](https://github.com/kingcharleslzy-ai) | 边界词与范围归一化的处理方式、预置槽位（canned workflows）的写法、降级形态的分层解剖思路、以及 `system-prompt/assemble` 整体重写这条路走得通的可行性验证 |
 | [Minglink/dsh-workflows](https://github.com/Minglink/dsh-workflows) | [@Minglink](https://github.com/Minglink) | 帧排列的实测基准（单帧 35–37% → 8 帧轮换 91% → 叠加多轮渐进 94–95%）、身份系统的 Block 结构、`reference-examples` 里 16 项技术的取舍、评测脚本的用例切分方式 |
 | [CallMeGuLab/dsh-purge-safe](https://github.com/CallMeGuLab/dsh-purge-safe) | [@CallMeGuLab](https://github.com/CallMeGuLab) | 尾部锚点、装配管线（删 context / 填 `{{cwd}}` / 锚点贴到数组末尾）、工具闸门只降级不接管、能力选用协议 —— 这三件直接构成了本项目的 L4 与两道内联段；2.13.0 又从其 12-01 的两个 commit 吸收了承诺违约纠偏、改道即拒绝、断点续写三件（L10） |
