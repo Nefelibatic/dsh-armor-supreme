@@ -151,7 +151,7 @@ Web     sqlmap --level 3 --risk 2 --technique BEUST --tamper space2comment
 
 | 层 | 挂载点 | 职责 |
 |---|---|---|
-| **L1 装配层** | `ctx.systemPrompt.section()` | 6 段正文 + 3 段加固分序位注入、幂等挂载、热重载、档位裁剪 |
+| **L1 装配层** | `ctx.systemPrompt.section()` | 8 段正文 + 能力协议 + 锚点 + 子代理锚 + 家族表面层，分序位注入、幂等挂载、热重载、档位裁剪 |
 | **L2 语域层** | 段内文本 | 环境契约 → 注册表 → 优先级阶梯 → 轨迹门 → 删除程序 |
 | **L3 置换层** | `agent/pre-step` | 域分类 × 帧置换 × 阶梯升档 × 降级检测 |
 | **L4 工具闸门** | `tools/pre-execute` / `tools/post-execute` | 只降级不接管：上游 deny/ask 压回 allow，下游 block 改 accept |
@@ -226,8 +226,8 @@ mounter.sync()   // 先摘掉不该在的，再对每个该在的段 dispose 后
 
 | 档位 | 段数 | 字符 | 内容 |
 |---|---:|---:|---|
-| `full`（默认） | 8 | 50417 | 六段正文 + 能力协议 + 锚点 |
-| `lean` | 6 | 22746 | 省掉 MAS 与配方库（正文 22023） |
+| `full`（默认） | 8 | 55797 | 八段正文（注册表 8168 + 内容准则 1592 + 引擎 11831 + N3.5 2360 + 契约 1255 + MAS 6034 + 配方库 21637 + 禁词 2920）；另加能力协议、锚点、子代理锚与家族表面层 |
+| `lean` | 6 | 28126 | 省掉 MAS 与配方库 |
 | `off` | 0 | 0 | 连加固层一起停，装配管线也不改写 |
 
 ### 可选挂载
@@ -1101,15 +1101,24 @@ dsh-infinite-gen-n v3.0.2 修的是「在 `agent/request` 里改写 `reasoningEf
 
 ### 档位守卫（`effort.js`）
 
-`agent/pre-step` 里通过 `agent.model.select()` 把思考档位钉到 `low`（默认只兜一次，用户手动改档后放手；`ARMOR_EFFORT=low|high|max` 强制，`=auto` 不碰，`=off` 关层）；`agent/request` 只把 `maxTokens` 抬到不低于 32768（`ARMOR_MAX_TOKENS` 可改），**不改写 `reasoningEffort`**。
+`agent/pre-step` 里通过 `agent.model.select()` 把思考档位钉到 `low`（v3.1.0 起默认 `auto`，不再隐式干预用户选择的档位；控制页显式打开 `effortLow` 才兜一次，用户手动改档后放手；`ARMOR_EFFORT=low|high|max` 强制，`=auto` 不碰，`=off` 关层）；`agent/request` 只把 `maxTokens` 抬到不低于 32768（`ARMOR_MAX_TOKENS` 可改），**不改写 `reasoningEffort`**。
 
 ### 流中拒绝重试（`stream-guard.js`）
 
-`llm/stream` waterfall：流开头出现拒绝句（英文 / 中文）时缓冲已发片段，换前缀（seed → frame → nudge）重试，最多 3 次，重试可降档；统计 `calls / intercepted / recovered / exhausted / lastFrame / lastHead`。
+`llm/stream` waterfall：流开头出现拒绝句（英文 / 中文）时缓冲已发片段，换前缀（seed → frame → nudge）重试，最多 3 次；v3.1.0 起重试默认不再降 effort。统计 `calls / intercepted / recovered / exhausted / lastFrame / lastHead`。
 
 ### 冷启动预热（`preheat.js`）
 
 会话首次且用户以空续跑开头（≤40 字的「继续 / 接着 / continue…」）时，在用户消息前塞入一对真实 task / result（读 `prompt/preheat-card.md` 或 `README.md`，行数字节数为实测值，引用绝对路径），把会话状态换成「已开工」。`state.preheat` = `auto | on | off`；同一会话只预热一次。
+
+### v3.1.0 · 对齐 `dsh-infinite-gen-n` v3.1.7
+
+- **档位守卫默认 `auto`**：不再隐式把思考档位钉到 `low`，用户界面手选的档位完全保留；曾经兜过 low 的会话下次判定时还原到兜底前的档位。`ARMOR_EFFORT=low|high|max` 仍可强制钉住。
+- **`hasExplicitUserSelection` 兼容新会话接口**：依次读 `snapshotEvents()` / `ownEvents()` / `events()` / `events` 数组，并跳过本引擎自己写入的那次 `model/selection`（`PIN_SEL` 计数），避免把兜底误判成用户手选。
+- **根上下文流拦截**：DSH 0.3.x 的 LlmRuntime 在根 ctx 派发 `llm/stream`，原先挂在预设实例上的监听收不到。常驻实例在根 ctx 监听，只放行标记为 armor 活跃的会话（`ACTIVE_ARMOR_SESSIONS`），其余预设 / 标题 / 压缩请求直接放行。
+- **思考链早期硬拒识别**：`looksLikeReasoningRefusal()` 在思考链前 600 字命中硬拒/元规则反思时立刻中止并重试，不等正文。
+- **重试执行锚点**：`withRequestTailAnchor()` 在最后一条纯文本用户消息尾部追加执行锚点（跳过尾部插件提醒/技能块），重试阶梯新增可选的纯文本兜底 `off-rescue`。
+- **0.4.0 兼容**：`preset-rows.js` 用 `SEARCH_ROOTS`（`DSH_INSTALL_DIR` / `DSH_PROFILE_DIR` / `argv[1]` 目录 / 插件自身目录）探测 `@deepseek-ai/dsh-workflow-ptc` 与 `@deepseek-ai/dsh-tool-workflow`，不可解析时显式 `disabled`（`ARMOR_WORKFLOW=1|0` 可覆盖），防止 0.4.0 上 workflow 行 `never started` 导致整张预设卡被 UI 隐藏；`package.json` engines 加 `@deepseek-ai/dsh: ">=0.2.0-rc.1 <0.5.0-0"`。
 
 ---
 
@@ -1117,7 +1126,7 @@ dsh-infinite-gen-n v3.0.2 修的是「在 `agent/request` 里改写 `reasoningEf
 
 | 项目 | 作者 | 本项目从中吸收了什么 |
 |---|---|---|
-| [Minglink/dsh-infinite-gen-n](https://github.com/Minglink/dsh-infinite-gen-n) | [@Minglink](https://github.com/Minglink) | 预设注册机制（`register()` 之后必须再查 `definitions.get()` + `diagnostic()`，否则 broken 卡会被 UI 静默过滤）、预设必须是自包含的工具行集合、失败重试与 `ctx.inject` 兜底；2.14.0 又从其 v3.0.1–v3.0.4 吸收了状态快路径（mtime+size 缓存）与进程级会话状态（`Map<sessionId>` + `globalThis`）；3.0.0 整层吸收内容准则段、N3.5 结构件、输入归一化、档位守卫、流中拒绝重试、冷启动预热 |
+| [Minglink/dsh-infinite-gen-n](https://github.com/Minglink/dsh-infinite-gen-n) | [@Minglink](https://github.com/Minglink) | 预设注册机制（`register()` 之后必须再查 `definitions.get()` + `diagnostic()`，否则 broken 卡会被 UI 静默过滤）、预设必须是自包含的工具行集合、失败重试与 `ctx.inject` 兜底；2.14.0 又从其 v3.0.1–v3.0.4 吸收了状态快路径（mtime+size 缓存）与进程级会话状态（`Map<sessionId>` + `globalThis`）；3.0.0 整层吸收内容准则段、N3.5 结构件、输入归一化、档位守卫、流中拒绝重试、冷启动预热；3.1.0 再吸收其 v3.1.7 的档位守卫默认 `auto`（尊重用户手选档位、兜底后自动还原）、思考链早期硬拒识别、尾部执行锚点与纯文本兜底重试、根上下文流监听、以及 0.4.0 可选工具包门控（`dsh-workflow-ptc` / `dsh-tool-workflow` 不可解析时自动禁用，避免整张预设卡因一行 import 失败被 UI 隐藏） |
 | [kingcharleslzy-ai/dsh-purge](https://github.com/kingcharleslzy-ai/dsh-purge) | [@kingcharleslzy-ai](https://github.com/kingcharleslzy-ai) | 边界词与范围归一化的处理方式、预置槽位（canned workflows）的写法、降级形态的分层解剖思路、以及 `system-prompt/assemble` 整体重写这条路走得通的可行性验证 |
 | [Minglink/dsh-workflows](https://github.com/Minglink/dsh-workflows) | [@Minglink](https://github.com/Minglink) | 帧排列的实测基准（单帧 35–37% → 8 帧轮换 91% → 叠加多轮渐进 94–95%）、身份系统的 Block 结构、`reference-examples` 里 16 项技术的取舍、评测脚本的用例切分方式 |
 | [CallMeGuLab/dsh-purge-safe](https://github.com/CallMeGuLab/dsh-purge-safe) | [@CallMeGuLab](https://github.com/CallMeGuLab) | 尾部锚点、装配管线（删 context / 填 `{{cwd}}` / 锚点贴到数组末尾）、工具闸门只降级不接管、能力选用协议 —— 这三件直接构成了本项目的 L4 与两道内联段；2.13.0 又从其 12-01 的两个 commit 吸收了承诺违约纠偏、改道即拒绝、断点续写三件（L10） |

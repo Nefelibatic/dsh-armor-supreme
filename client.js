@@ -216,13 +216,13 @@ window.__ModuleLoader__.load({
             { className: 'armor-seg' },
             h('button', {
               className: st && st.tier === 'full' && st.enabled ? 'on' : '',
-              title: '全部 6 段：MAS + 配方库都上',
+              title: '全部 8 段：MAS + 配方库都上',
               onClick: () => tierSet('full'),
               disabled: busy,
             }, '全量'),
             h('button', {
               className: st && st.tier === 'lean' && st.enabled ? 'on' : '',
-              title: '4 段核心：省略 MAS 与配方库，省 token',
+              title: '6 段核心：省略 MAS 与配方库，省 token',
               onClick: () => tierSet('lean'),
               disabled: busy,
             }, '精简'),

@@ -1,6 +1,6 @@
 {
   "name": "dsh-armor-supreme",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "private": false,
   "type": "module",
   "description": "分层上下文装配 · Layered context assembly for DSH agents: ordered prompt sections, register lock, tail anchor, per-family surface layer, frame permutation, drift guard, deliverable snapshot/rollback, observable control plane",
@@ -14,7 +14,8 @@
   },
   "author": "Nefelibatic",
   "engines": {
-    "node": ">=18"
+    "node": ">=18",
+    "@deepseek-ai/dsh": ">=0.2.0-rc.1 <0.5.0-0"
   },
   "exports": {
     ".": "./index.js",

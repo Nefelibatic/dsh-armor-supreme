@@ -27,7 +27,7 @@ import {
 } from './refusal-memory.js'
 import { detectProvider, PROFILES } from './provider-profiles.js'
 import { installEffortGuard } from './effort.js'
-import { installStreamGuard } from './stream-guard.js'
+import { installStreamGuard, markArmorSessionActive } from './stream-guard.js'
 import { normalizeRequest } from './normalize.js'
 import { installPreheat } from './preheat.js'
 
@@ -94,7 +94,7 @@ const ARMOR_PRESET = {
 let _stateCache = { key: '', val: null }
 
 function loadState() {
-  const base = { enabled: true, tier: 'full', frame: 'auto', destroyGuard: true, driftCardAfter: 3, provider: 'auto', prefill: 'auto', preheat: 'auto', normalize: 'auto' }
+  const base = { enabled: true, tier: 'full', frame: 'auto', destroyGuard: true, driftCardAfter: 3, provider: 'auto', prefill: 'auto', preheat: 'auto', normalize: 'auto', effortLow: false, lowOnRetry: false }
   try {
     if (existsSync(STATE_FILE)) {
       const st = statSync(STATE_FILE)
@@ -112,6 +112,8 @@ function loadState() {
         if (raw.prefill === 'auto' || raw.prefill === 'on' || raw.prefill === 'off') base.prefill = raw.prefill
         if (raw.preheat === 'auto' || raw.preheat === 'on' || raw.preheat === 'off') base.preheat = raw.preheat
         if (raw.normalize === 'auto' || raw.normalize === 'on' || raw.normalize === 'off') base.normalize = raw.normalize
+        if (typeof raw.effortLow === 'boolean') base.effortLow = raw.effortLow
+        if (typeof raw.lowOnRetry === 'boolean') base.lowOnRetry = raw.lowOnRetry
         if (Number.isFinite(Number(raw.driftCardAfter))) base.driftCardAfter = Number(raw.driftCardAfter)
         // 拒绝记忆跟 state.json 一起走：不单独开文件，免得又多一个可能丢的地方。
         if (raw.mem && typeof raw.mem === 'object' && !Array.isArray(raw.mem)) base.mem = raw.mem
@@ -257,6 +259,8 @@ const LIVE = {
   chain: null,
   /** 漂移守卫实例（控制页读） */
   drift: null,
+  /** 预设实例当前的开关判定（常驻根实例的流拦截用它决定是否放行） */
+  layersOn: null,
 }
 
 /**
@@ -1199,6 +1203,27 @@ function createHandler() {
           return
         }
 
+        // ── 思考档位 / 重试降档（v3.1.0：默认都关，对齐 genn v3.1.7） ──
+        case 'effort': {
+          let changed = false
+          if (typeof body.effortLow === 'boolean') {
+            state.effortLow = body.effortLow
+            changed = true
+          }
+          if (typeof body.lowOnRetry === 'boolean') {
+            state.lowOnRetry = body.lowOnRetry
+            changed = true
+          }
+          if (changed) saveState(state)
+          sendJson(res, 200, {
+            ok: true,
+            ...statusOf(state, extra),
+            effortLow: state.effortLow === true,
+            lowOnRetry: state.lowOnRetry === true,
+          })
+          return
+        }
+
         // ── 成果守卫 ────────────────────────────────────────────
         case 'guard': {
           // 查：拦截记录 + 快照批次 + 当前会话成果数
@@ -1246,7 +1271,7 @@ function createHandler() {
 
 // ───────────────────────────── 入口 ─────────────────────────────
 
-const ARMOR_VERSION = '3.0.0' // 与 package.json 同步；status 与 boot.log 都带上，便于判断跑的是哪一版
+const ARMOR_VERSION = '3.1.0' // 与 package.json 同步；status 与 boot.log 都带上，便于判断跑的是哪一版
 
 let instanceSeq = 0
 
@@ -1347,6 +1372,36 @@ export function apply(ctx, config = {}) {
       // 老宿主没有 ctx.inject：退回一次性检测
       try { mountRoutes(ctx) } catch { /* 无 webServer */ }
     }
+
+    // v3.1 根上下文流拦截（学自 genn v3.1.7）：DSH 0.3.x 的 LlmRuntime 在根 ctx 派发
+    // llm/stream，挂在预设实例上的监听收不到。常驻实例在根 ctx 监听，只放行
+    // 已由预设实例标记为 armor 活跃的会话，避免误伤其它预设 / 标题生成 / 压缩。
+    try {
+      const rootLive = () => {
+        if (LIVE.presetInstances <= 0) return false
+        if (typeof LIVE.layersOn !== 'function') return false
+        try {
+          return LIVE.layersOn() === true
+        } catch {
+          return false
+        }
+      }
+      const ds = installStreamGuard(ctx, {
+        live: rootLive,
+        log: (m) => diag('stream ' + m),
+        lowEffortOnRetry: () => loadState().lowOnRetry === true,
+        requireSessionId: true,
+      })
+      if (typeof ctx.effect === 'function') {
+        for (const d of ds) {
+          if (typeof d === 'function') ctx.effect(() => d)
+        }
+      }
+      LIVE.stream = ds.stats
+      diag('stream guard installed on root ctx')
+    } catch (e) {
+      diag('stream root install ' + String(e))
+    }
     return () => {}
   }
 
@@ -1371,24 +1426,38 @@ export function apply(ctx, config = {}) {
   // 'off' 档必须连加固层一起停：否则 capabilities 与 anchor 两段仍在注入，
   // 用户看到「已关闭」但系统提示词尾部还挂着几百字符 —— 停用就要真的停干净。
   const layersOn = () => state.enabled && state.tier !== 'off'
+  LIVE.layersOn = layersOn
 
   const disposeHooks = []
   installReanchor(ctx, disposeHooks)
   installFrameRotator(ctx, state, disposeHooks)
 
-  // v3.0 运行态三件：档位守卫（只走 model.select）、流中拒绝重试（llm/stream）、冷启动预热。
+  // v3.1.0：标记 armor 活跃会话，根上下文流拦截只放行这些会话（见常驻分支）
   try {
-    const ds = installEffortGuard(ctx, { live: layersOn, log: (m) => diag('effort ' + m) })
+    const mark = ctx.on('agent/pre-step', ({ agent }, next) => {
+      try {
+        if (layersOn()) markArmorSessionActive(stableSessionId(agent))
+      } catch {
+        /* ignore */
+      }
+      return next()
+    })
+    if (typeof mark === 'function') disposeHooks.push(mark)
+  } catch {
+    /* 宿主无此事件 */
+  }
+
+  // v3.0 运行态三件：档位守卫（只走 model.select）、流中拒绝重试（llm/stream，常驻根实例挂）、冷启动预热。
+  try {
+    const ds = installEffortGuard(ctx, {
+      live: layersOn,
+      log: (m) => diag('effort ' + m),
+      // 默认不隐式切 low（v3.1.0 对齐 genn v3.1.7）；控制页显式打开 effortLow 才兜一次
+      allowLow: () => state.effortLow === true,
+    })
     for (const d of ds) if (typeof d === 'function') disposeHooks.push(d)
   } catch (e) {
     diag('effort install ' + String(e))
-  }
-  try {
-    const ds = installStreamGuard(ctx, { live: layersOn, log: (m) => diag('stream ' + m) })
-    for (const d of ds) if (typeof d === 'function') disposeHooks.push(d)
-    LIVE.stream = ds.stats
-  } catch (e) {
-    diag('stream install ' + String(e))
   }
   try {
     const ds = installPreheat(ctx, {
@@ -1553,7 +1622,10 @@ export function apply(ctx, config = {}) {
     }
     mounter.disposeAll()
     LIVE.presetInstances = Math.max(0, LIVE.presetInstances - 1)
-    if (LIVE.presetInstances === 0) LIVE.preset.active = false
+    if (LIVE.presetInstances === 0) {
+      LIVE.preset.active = false
+      LIVE.layersOn = null
+    }
   }
 }
 
@@ -1602,7 +1674,7 @@ code{background:rgba(255,255,255,.08);padding:1px 5px;border-radius:4px;font-siz
 .warnbox{border-color:rgba(251,191,36,.5);background:rgba(251,191,36,.06)}
 </style></head><body><div class="wrap">
 <h1>破甲 · 至强</h1>
-<div class="sub">dsh-armor-supreme v3.0 · 预设驱动 · 八正文段 order 10300–10500</div>
+<div class="sub">dsh-armor-supreme v3.1 · 预设驱动 · 八正文段 order 10300–10500</div>
 
 <div class="card" id="pcard">
   <div class="row"><div class="dot" id="pdot"></div><div class="big" id="pline">预设状态读取中…</div></div>
@@ -1612,11 +1684,11 @@ code{background:rgba(255,255,255,.08);padding:1px 5px;border-radius:4px;font-siz
 <div class="card">
   <div class="row"><div class="dot" id="dot"></div><div class="big" id="line">连接中…</div></div>
   <div class="seg">
-    <button id="b-full" onclick="setTier('full')">全量（6 段）</button>
-    <button id="b-lean" onclick="setTier('lean')">精简（4 段）</button>
+    <button id="b-full" onclick="setTier('full')">全量（8 段）</button>
+    <button id="b-lean" onclick="setTier('lean')">精简（6 段）</button>
     <button id="b-off" onclick="setTier('off')">关闭</button>
   </div>
-  <div class="hint">全量 = 注册表+引擎+契约+禁词+22 域 MAS+配方库；精简省掉 MAS 与配方库。</div>
+  <div class="hint">全量 = 注册表+内容准则+N3.5+引擎+契约+禁词+22 域 MAS+配方库；精简省掉 MAS 与配方库。</div>
 </div>
 
 <div class="card">

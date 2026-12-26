@@ -10,6 +10,38 @@
 
 ---
 
+## [3.1.0] — 2026-12-26
+
+对齐 `Minglink/dsh-infinite-gen-n` v3.1.7，吸收其内容准则、根上下文流拦截、思考链早期拒答识别与 0.4.0 兼容技术。
+
+### 改 · 档位守卫默认 auto（`effort.js`）
+
+- `COT_EFFORT` 默认从 `low` 改为 `auto`：不再隐式把用户思考档位钉到 `low`，完全由用户界面自选；曾经兜过 low 的会话下次 `pinEffort(agent, false)` 时还原到兜底前档位（`low → high` / `low → adapter-default`）。
+- `pinEffort(agent, allowLow=false)` 语义对齐 genn：只有 `allowLow===true`（控制页打开 `effortLow`）或显式 `ARMOR_EFFORT=low|high|max` 才切档；显式 `ARMOR_EFFORT=auto` 完全不干预。
+- `hasExplicitUserSelection` 兼容 `Session.snapshotEvents()` / `ownEvents()` / `events()` / `events` 四种事件源；新增 `PIN_SEL` 计数跳过本引擎自己写入的 `model/selection`，避免把自己兜底的 low 误判成用户手选。
+- `installEffortGuard(ctx, { allowLow })` 接受控制页开关回调，默认返回 false。
+
+### 改 · 流中拒绝重试（`stream-guard.js`）
+
+- 重试默认不再降 effort：`lowEffortOnRetry` 默认 `true → false`，`withRetryEffort(options, enabled)` 只在显式开启时降档。
+- **思考链早期硬拒识别**：新增 `looksLikeReasoningRefusal()`（思考链前 600 字、≥16 字符，7 条中英文硬拒/元规则反思模式）；思考前端命中即判 refused 并提前中止，不等正文输出。
+- **执行锚点**：新增 `withRequestTailAnchor()`，把 `TAIL_EXEC_ANCHOR` 追加到最后一条纯文本用户消息尾部（去重），重试阶梯的每次重试都带锚点；`isAuxiliaryTailMessage()` 跳过尾部 `source.kind` 为 plugin/plugin:xxx/skill-invocation/skill-catalog/time-context/runtime-context/agent-instructions 的辅助块。
+- **纯文本兜底**：新增 `withTextOnlyRetry()`（未调用过工具的请求切 `off` 并删 `tools`/`toolHistory`），重试阶梯新增可选的 `off-rescue` 帧。
+- **根上下文监听**：新增 `markArmorSessionActive()` / `isArmorSessionActive()`（`globalThis.__armorActiveSessions` Set，>512 clear）；`installStreamGuard(ctx, { requireSessionId: true })` 只接管 `options.sessionId` 已标记为 armor 活跃会话的流。常驻实例在根 ctx 挂载（解决 DSH 0.3.x LlmRuntime 在根 ctx 派发 `llm/stream` 导致预设实例监听零触发的问题），预设实例不再重复挂载。
+
+### 改 · 0.4.0 预设立场（`preset-rows.js` / `package.json`）
+
+- `SEARCH_ROOTS` 增 `DSH_INSTALL_DIR` / `DSH_PROFILE_DIR` / `process.argv[1]` 目录 / 插件自身目录；新增 `hasOptionalPackage()` / `optionalEnabled()`。
+- `HAS_WORKFLOW = optionalEnabled('ARMOR_WORKFLOW', '@deepseek-ai/dsh-workflow-ptc') && optionalEnabled('ARMOR_WORKFLOW', '@deepseek-ai/dsh-tool-workflow')`；静态兜底行 `workflow-ptc` 与 `tool-workflow` 在包不可解析时 `disabled: true`，防 0.4.0 上整张预设卡 `never started` 被 UI 隐藏。
+- `engines` 增加 `@deepseek-ai/dsh: ">=0.2.0-rc.1 <0.5.0-0"`。
+
+### 接入 · 自检 · 版本
+
+- `index.js`：版本 3.0.0 → 3.1.0；`LIVE.layersOn` 记录预设实例开关判定；`state` 默认新增 `effortLow` / `lowOnRetry`（均 false）；控制端 API 新增 `effort` op（`{op:'effort', effortLow?, lowOnRetry?}`）；预设分支 pre-step 标记 armor 活跃会话；常驻分支挂根流拦截。
+- `test/_t29_v3.mjs` 更新为 44 条（含 auto 默认不切档、allowLow 兜底与还原、snapshotEvents 尊重用户、思考链硬拒识别、尾部锚点位置、根监听会话门控）全绿；全套 23 个测试文件全绿。
+
+---
+
 ## [3.0.0] — 2026-12-19
 
 把 `Minglink/dsh-infinite-gen-n` v3.0.4 的技术整层搬过来，不只是修 bug。

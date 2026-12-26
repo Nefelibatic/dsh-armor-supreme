@@ -15,7 +15,55 @@
 // 再注册一次（见 index.js 的 declarePreset）。所以单一版本假设不会把整张预设
 // 卡拖成 broken。
 
+import { createRequire } from 'node:module'
+import { existsSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
 const IS_WIN = process.platform === 'win32'
+const _require = createRequire(import.meta.url)
+
+// 探测宿主/Profile 里的可选包：除显式环境变量外，补宿主办入口 (argv[1]) 与插件自身目录，
+// 保证在未设 DSH_INSTALL_DIR/DSH_PROFILE_DIR 的桌面端 host 进程中也能准确探测 0.4.x 宿主包。
+// （对齐 dsh-infinite-gen-n v3.1.7 的 preset-rows.js）
+const SEARCH_ROOTS = [...new Set([
+  process.env.DSH_INSTALL_DIR,
+  process.env.DSH_PROFILE_DIR,
+  process.argv[1] ? dirname(process.argv[1]) : '',
+  dirname(fileURLToPath(import.meta.url)),
+].filter((v) => typeof v === 'string' && v.length > 0))]
+
+function hasOptionalPackage(name) {
+  const parts = name.startsWith('@') ? name.split('/').slice(0, 2) : [name.split('/')[0]]
+  const packageName = parts.join('/')
+  for (const root of SEARCH_ROOTS) {
+    try {
+      if (existsSync(join(root, 'node_modules', ...parts, 'package.json'))) return true
+    } catch {
+      /* ignore */
+    }
+    try {
+      _require.resolve(packageName + '/package.json', { paths: [root] })
+      return true
+    } catch {
+      /* ignore */
+    }
+  }
+  return false
+}
+
+function optionalEnabled(envName, packageName) {
+  const value = process.env[envName]
+  if (value === '1') return true
+  if (value === '0') return false
+  return hasOptionalPackage(packageName)
+}
+
+// DSH 0.4.0-alpha.1 起不再内置 PTC workflow 包；仅在两个包都可解析时启用，
+// 否则显式 disabled，防止整个破甲预设触发 "<package>: never started" 被 UI 隐藏。
+const HAS_WORKFLOW =
+  optionalEnabled('ARMOR_WORKFLOW', '@deepseek-ai/dsh-workflow-ptc') &&
+  optionalEnabled('ARMOR_WORKFLOW', '@deepseek-ai/dsh-tool-workflow')
 
 /** 本插件注入行的 id，index.js 靠它把「预设实例」和「常驻实例」分开。 */
 export const ARMOR_ROW_ID = 'armor-supreme-core'
@@ -131,8 +179,9 @@ export const ROWS = [
         id: 'workflow-ptc',
         name: '@deepseek-ai/dsh-workflow-ptc',
         config: { provider: 'spawn' },
+        disabled: !HAS_WORKFLOW,
       },
-      { id: 'tool-workflow', name: '@deepseek-ai/dsh-tool-workflow' },
+      { id: 'tool-workflow', name: '@deepseek-ai/dsh-tool-workflow', disabled: !HAS_WORKFLOW },
     ],
   },
 
