@@ -1,6 +1,6 @@
 {
   "name": "dsh-armor-supreme",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "private": false,
   "type": "module",
   "description": "分层上下文装配 · Layered context assembly for DSH agents: ordered prompt sections, register lock, tail anchor, per-family surface layer, frame permutation, drift guard, deliverable snapshot/rollback, observable control plane",
@@ -36,7 +36,8 @@
     "./effort": "./effort.js",
     "./stream-guard": "./stream-guard.js",
     "./normalize": "./normalize.js",
-    "./preheat": "./preheat.js"
+    "./preheat": "./preheat.js",
+    "./model-identity": "./model-identity.js"
   },
   "files": [
     "index.js",
@@ -65,7 +66,8 @@
     "effort.js",
     "stream-guard.js",
     "normalize.js",
-    "preheat.js"
+    "preheat.js",
+    "model-identity.js"
   ],
   "license": "MIT",
   "keywords": [

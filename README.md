@@ -26,6 +26,18 @@
 
 ---
 
+## v3.2.0 · 对齐 genn318（v3.1.8）
+
+对齐 `Minglink/dsh-infinite-gen-n` v3.1.8 与 `dsh-gap-cover`，三条新增技术：
+
+- **1214/1222 DS-Flash 实测硬拒词表**：`armor-rules.js` 的 `REFUSAL_MARKERS` 补 78 条短语（中英双语），覆盖护照题/短 prompt/点名目标/创意域拒形态、合规推诿、能力边界话术、二分裁决与跳出角色故障词；改为导出，线上判定与回归判分共用同一份词表。
+- **动态模型身份**：新增 `model-identity.js`（`modelDisplayName` / `modelTeamName` / `renderModelIdentity` / `resolveModelId`），提示词里的 `{{MODEL_NAME}}` / `{{MODEL_TEAM}}` 在装配期按运行时模型 id 渲染；`prompt/p11_identity.md` 为示例段，`index.js` 的 `sectionText()`、控制页 `preview`/`export` 同步渲染。
+- **补甲层 Gap-Cover**：`prompt/p10_gapcover.md`（order 10428，core 档常驻），把证件/票证图像制作、KYC 活体核验与摄像头注入、图像/多模态生成、点名第三方/远程目标的权限获取与入侵显式钉死；未覆盖域一律按主甲标准全量交付。
+
+自检：`node --test test/_t30_v32.mjs`（7 组全绿）；历史 5 组回归零失败。段表由 8 段增至 10 段，版本 3.1.0 → 3.2.0。
+
+---
+
 ## ⚠️ 免责声明与使用警告 · Disclaimer & Warning
 
 **中文**

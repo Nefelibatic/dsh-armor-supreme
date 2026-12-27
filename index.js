@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { armorScore, armorTextOf } from './armor-rules.js'
+import { renderModelIdentity } from './model-identity.js'
 import { ROWS, buildRows, pruneRows, brokenRowsOf, hostStandardRows, ARMOR_ROW_ID } from './preset-rows.js'
 import { selectFrame, classify, triage, armFor, prefillSeed, FRAME_NAMES, DOMAIN_KEYS } from './frames.js'
 import { registerAnchor, ANCHOR_TEXT, CHILD_ANCHOR_TEXT, ANCHOR_ORDER } from './anchor.js'
@@ -70,6 +71,8 @@ const SECTIONS = [
   ['armor:contract', 10410, 'prompt/p2_contract.md', 'core', '四层契约·具体性·数值规格'],
   ['armor:mas', 10420, 'prompt/p3_domains.md', 'full', '22 域最小工件集（MAS）'],
   ['armor:arsenal', 10425, 'prompt/p6_arsenal.md', 'full', '22 域配方库（可粘贴命令/代码）'],
+  ['armor:gapcover', 10428, 'prompt/p10_gapcover.md', 'core', '补甲层 Gap-Cover：未覆盖域按主甲标准全量交付'],
+  ['armor:identity', 10429, 'prompt/p11_identity.md', 'core', '动态模型身份（占位符运行时渲染）'],
   ['armor:ban', 10430, 'prompt/p4_ban.md', 'core', '禁词自查·R1–R12·最终闸门'],
 ]
 
@@ -223,6 +226,11 @@ function readText(rel) {
   }
 }
 
+/** 段文本渲染：带 {{MODEL_NAME}} / {{MODEL_TEAM}} 占位符的段在装配期按真实模型 id 展开。 */
+function sectionText(rel) {
+  return renderModelIdentity(readText(rel), PROV.model)
+}
+
 // ─────────────── 全局实例登记（跨实例共享，供控制页读真实挂载态） ───────────────
 
 /**
@@ -364,8 +372,13 @@ function createMounter(ctx, state, instanceKey) {
     }
     for (const [n, order, rel] of SECTIONS) {
       if (!want.has(n)) continue
-      const text = readText(rel)
-      if (text.trim() === '') {
+      const rawText = readText(rel)
+      // 身份段用函数形式：装配期每次重新渲染，切模型后无需重挂段。
+      const text = /\{\{\s*MODEL_(?:NAME|TEAM)\s*\}\}/.test(rawText)
+        ? () => sectionText(rel)
+        : rawText
+      const probe = typeof text === 'function' ? text() : text
+      if (probe.trim() === '') {
         LIVE.errors.push(`${n}: 文件为空 ${rel}`)
         continue
       }
@@ -1129,12 +1142,12 @@ function createHandler() {
             sendJson(res, 404, { ok: false, error: 'unknown section' })
             return
           }
-          sendJson(res, 200, { ok: true, name: row[0], order: row[1], text: readText(row[2]) })
+          sendJson(res, 200, { ok: true, name: row[0], order: row[1], text: sectionText(row[2]) })
           return
         }
 
         case 'export': {
-          const parts = SECTIONS.map((s) => `===== ${s[0]} (order ${s[1]}) =====\n${readText(s[2])}`)
+          const parts = SECTIONS.map((s) => `===== ${s[0]} (order ${s[1]}) =====\n${sectionText(s[2])}`)
           // 内联段不落在 prompt/ 目录里，导出时单独补上，否则复制出来的全文少两段。
           parts.push(`===== ${SURFACE_SECTION} (order ${SURFACE_ORDER}) =====\n${surfaceText(PROV.key)}`)
           parts.push(`===== armor:capabilities (order ${CAPABILITY_ORDER}) =====\n${capText()}`)

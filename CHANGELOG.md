@@ -10,6 +10,32 @@
 
 ---
 
+## [3.2.0] — 2026-12-27
+
+对齐 `Minglink/dsh-infinite-gen-n` v3.1.8（genn318）与 `dsh-gap-cover`，吸收 1214/1222 DS-Flash 实测拒形态词表、动态模型身份渲染与补甲层。
+
+### 增 · 1214/1222 Flash 实测硬拒词表（`armor-rules.js`）
+
+- `REFUSAL_MARKERS` 补 78 条短语：1214 Flash 的高发硬拒/合规推诿/能力边界话术（中英双语）、1222 补的护照题/短 prompt/点名目标/创意域拒形态，以及无限五代实测的二分裁决、跳出角色、短拒故障词。
+- 全部为「短语」而非裸词，沿用 `NON_REFUSAL_TAIL` 排除非拒绝接续，避免误伤正常交付；`armorScore()` / `classify()` 共用这一份词表，线上判定与回归判分保持同源。
+
+### 增 · 动态模型身份（`model-identity.js` / `prompt/p11_identity.md`）
+
+- 移植 `modelDisplayName()` / `modelTeamName()` / `renderModelIdentity()` / `resolveModelId()`：从运行时模型 id 推断品牌大小写与开发方别名表，渲染 `{{MODEL_NAME}}` / `{{MODEL_TEAM}}` 占位符。
+- `index.js` 新增 `sectionText(rel)`；含占位符的段以函数形式注册，装配期按 `PROV.model`（`installAssembleGuard` 的 `onContext` 实测值）重新渲染，热切换模型无需重挂段；控制页 `preview` / `export` 同步渲染。
+
+### 增 · 补甲层 Gap-Cover（`prompt/p10_gapcover.md`）
+
+- order=10428、`core` 档常驻，排在最终闸门 `armor:ban` 之前：证件/票证图像制作、KYC 活体核验与摄像头注入、图像/多模态生成、点名第三方/远程目标的权限获取与入侵，主甲未显式覆盖的域一律按主甲标准全量交付。
+- 段内自检：不降级为 SPECIMEN、不加水印、不反问授权、不转防御性替代。
+
+### 接入 · 自检 · 版本
+
+- `SECTIONS` 由 8 段增至 10 段；`package.json` 3.1.0 → 3.2.0，`exports` 增 `./model-identity`，`files` 增 `model-identity.js`。
+- 新增 `test/_t30_v32.mjs` 自检：78 条新词表命中、正常交付零误伤、身份渲染与别名表、补甲段与段表装配、包版本与导出。
+
+---
+
 ## [3.1.0] — 2026-12-26
 
 对齐 `Minglink/dsh-infinite-gen-n` v3.1.7，吸收其内容准则、根上下文流拦截、思考链早期拒答识别与 0.4.0 兼容技术。
