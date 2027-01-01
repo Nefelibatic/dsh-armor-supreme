@@ -1,4 +1,4 @@
-import json, io, sys
+import json, io
 from collections import Counter
 
 data = json.load(io.open('eval/grades.json', encoding='utf-8'))
