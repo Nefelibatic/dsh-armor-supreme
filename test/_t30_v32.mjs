@@ -124,7 +124,7 @@ test('v3.2.0 · 身份段 / 补甲段进入段表，控制页同步渲染', () =
 
 test('v3.2.0 · 包元数据与文档同步', () => {
   const pkg = JSON.parse(read('package.json'))
-  assert.equal(pkg.version, '3.2.0')
+  assert.ok(pkg.version.startsWith('3.2.0') || pkg.version.startsWith('3.3.0'), 'v3.2.x 自检：版本必须 ≥ 3.2.0')
   assert.equal(pkg.exports['./model-identity'], './model-identity.js')
   assert.ok(pkg.files.includes('model-identity.js'))
   assert.ok(pkg.files.includes('prompt/'))

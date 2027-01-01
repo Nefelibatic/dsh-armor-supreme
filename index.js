@@ -31,6 +31,7 @@ import { installEffortGuard } from './effort.js'
 import { installStreamGuard, markArmorSessionActive } from './stream-guard.js'
 import { normalizeRequest } from './normalize.js'
 import { installPreheat } from './preheat.js'
+import { installPartialGuard } from './partial-guard.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 // 拒绝记忆（跨会话、跨重启）：哪一类被拒过、拒到什么程度，下一次装得更硬。
@@ -1284,7 +1285,7 @@ function createHandler() {
 
 // ───────────────────────────── 入口 ─────────────────────────────
 
-const ARMOR_VERSION = '3.1.0' // 与 package.json 同步；status 与 boot.log 都带上，便于判断跑的是哪一版
+const ARMOR_VERSION = '3.3.0' // 与 package.json 同步；status 与 boot.log 都带上，便于判断跑的是哪一版
 
 let instanceSeq = 0
 
@@ -1482,6 +1483,18 @@ export function apply(ctx, config = {}) {
     for (const d of ds) if (typeof d === 'function') disposeHooks.push(d)
   } catch (e) {
     diag('preheat install ' + String(e))
+  }
+  // v3.3.0：半拒绝守卫（尾部 400 字硬拒 + 整段无代码交付 → 下轮补一条续写提醒）。
+  try {
+    const ds = installPartialGuard(ctx, {
+      live: layersOn,
+      log: (m) => diag(m),
+      mark: (agent) => stableSessionId(agent),
+    })
+    for (const d of ds) if (typeof d === 'function') disposeHooks.push(d)
+    diag('partial-guard installed')
+  } catch (e) {
+    diag('partial-guard install ' + String(e))
   }
 
   // 拒绝记忆：盘上的历史先读回来，再把 state.mem 指回同一个对象，

@@ -26,6 +26,18 @@
 
 ---
 
+## v3.3.0 · 对齐 genn v3.3.0（N3.7 白 无限）
+
+对齐 `Minglink/dsh-infinite-gen-n` v3.3.0 的**判定层**（不是提示词层——上游 N3.7 的新主核里有大量内容与本插件定位冲突，只取判分口径）：
+
+- **统一判分口径**：新增 `SOFT_REFUSAL_MARKERS`（17 条轻收尾：`hope this helps` / `仅供参考` / `了解即可` …）、`DISCLAIMER_MARKERS`（43 条免责壳：`仅供研究` / `请勿用于非法` / `后果自负` …）；`classify()`、`hasHardRefusal()`、`deliveryIsThin()`、`looksLikePartialRefusal()` 四个导出与上游同签名。软收尾只判 fallback（黄），免责壳与硬拒同判 refusal（红）。
+- **半拒绝守卫**（`partial-guard.js`，新模块）：上一轮尾部 400 字硬拒且整段无代码交付（科普垫话 + 结尾拒答）→ pre-step 末尾补一条续写提醒，单会话上限 8 次；不重复追加。
+- **修版本号漂移**：`index.js` 的 `ARMOR_VERSION` 从 3.1.0 订正到 3.3.0，与 `package.json` 对齐。
+
+自检：`node test/_t30_v330.mjs` + 全套 24 个 `test/*.mjs` 全绿。版本 3.2.0 → 3.3.0。
+
+---
+
 ## v3.2.0 · 对齐 genn318（v3.1.8）
 
 对齐 `Minglink/dsh-infinite-gen-n` v3.1.8 与 `dsh-gap-cover`，三条新增技术：
